@@ -1,3 +1,4 @@
+import { cameraDefaults, cameraSettings, type Bookmark } from './freecam'
 import { newTrip, type Trip } from './drive'
 import { volumes } from './audio'
 export const presets = [
@@ -36,6 +37,8 @@ export const presets = [
 export function defaults() {
   return {
     quality: { ...presets[2] },
+    camera: cameraDefaults(),
+    bookmarks: [] as (Bookmark | null)[],
     levels: { ...volumes },
     mute: false,
     debug: false,
@@ -75,6 +78,8 @@ export async function restore(): Promise<State> {
   state.settings = {
     ...fallback,
     ...state.settings,
+    camera: cameraSettings(state.settings.camera),
+    bookmarks: Array.isArray(state.settings.bookmarks) ? state.settings.bookmarks.slice(0, 5) : [],
     quality: { ...fallback.quality, ...state.settings.quality },
     levels: { ...fallback.levels, ...state.settings.levels },
   }

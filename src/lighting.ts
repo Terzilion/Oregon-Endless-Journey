@@ -4,26 +4,36 @@ import { clamp, smooth } from './route'
 import type { Drive } from './drive'
 let flash = 0,
   timer = 9
-export function lighting(car: Drive, origin: number, dt: number, fog = true) {
+let triggered = false
+export function lightning(enabled = true) {
+  triggered = enabled
+  if (!enabled) flash = 0
+}
+export function lighting(car: Drive, origin: number, dt: number, fog = true, station = car.p.s) {
   const p = car.p,
-    f = car.route.near(p.s)
+    f = car.route.near(station)
   const elevation = Math.cos(((p.time - 12.65) * Math.PI) / 12)
   const sun = smooth((elevation + 0.19) * 2.1)
   const sunset = Math.exp(-((elevation - 0.011) ** 2) * 36) * (1 - p.cloud * 0.66)
   let thunder = false
-  if (p.forecast === 6 && p.rain > 0.7 && (timer -= dt) <= 0) {
+  if (triggered || (p.forecast === 6 && p.rain > 0.7 && (timer -= dt) <= 0)) {
+    triggered = false
     timer = 9 + Math.random() * 21
     flash = 0.41
     thunder = true
   } else flash = Math.max(0, flash - dt * 2.7)
   const day = clamp(0.065 + sun * (1.025 - p.cloud * 0.21) + flash)
   uni.rain.value = p.rain
-  uni.sunlight.value.set(Math.sin((p.time-12.65)*Math.PI/12), .56+Math.max(0,elevation), -.56).normalize()
+  uni.sunlight.value
+    .set(Math.sin(((p.time - 12.65) * Math.PI) / 12), 0.56 + Math.max(0, elevation), -0.56)
+    .normalize()
   uni.cloud.value = p.cloud
   uni.daylight.value = day
   uni.clock.value += dt
-  const region = car.route.land(p.s)
-  uni.haze.value = fog ? p.fog * (.68 + .27 * region.moisture - .19 * region.open + .12 * region.gorge) : 0
+  const region = car.route.land(station)
+  uni.haze.value = fog
+    ? p.fog * (0.68 + 0.27 * region.moisture - 0.19 * region.open + 0.12 * region.gorge)
+    : 0
   uni.mist.value
     .set(0.069, 0.098, 0.15)
     .lerp(new Vector3(0.87, 0.91, 0.935), day)

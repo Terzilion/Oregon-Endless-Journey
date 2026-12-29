@@ -8,6 +8,6 @@ self.onmessage = ({ data: { seed, id, density, epoch, far } }) => {
   const data = generate(seed, id, density)
   self.postMessage(
     { epoch, data },
-    { transfer: [data.ground.buffer, data.cover.buffer, data.street.buffer, data.side.buffer, data.water.buffer] }
+    { transfer: [data.ground.buffer, data.cover.buffer, data.water.buffer] }
   )
 }

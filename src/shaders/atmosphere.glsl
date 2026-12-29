@@ -1,4 +1,10 @@
-uniform vec3 mist,sky,head,ahead,sunlight;
+uniform float mirrorPass;
+// Custom surfaces output display RGB to the canvas. Three's standard
+// materials write linear RGB into the offscreen reflection target.
+vec3 passColor(vec3 c){
+  return mirrorPass>.5 ? sRGBTransferEOTF(vec4(c,1.)).rgb : c;
+}
+uniform vec3 mist,sky,head,lamps,ahead,sunlight;
 uniform float daylight,haze,wet,rain,cloud,clock,lightOn,reflectQ,pond,wash,farLimit,horizon,phaseZ,detail;
 uniform sampler2D noiseMap;
 float n(vec2 p){return texture2D(noiseMap,p/512.).r;}
@@ -18,7 +24,7 @@ float fogg(vec3 v){
   return max(airDepth(v),smoothstep(.72*farLimit,farLimit,length(v)));
 }
 float lamp(vec3 p){
-  vec3 v=p-head;
+  vec3 v=p-lamps;
   float d=dot(v,ahead);
   float x=abs(v.x*ahead.z-v.z*ahead.x);
   float width=1.6+max(0.,d)*.37;

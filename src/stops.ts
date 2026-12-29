@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { type Route, type Stop, L, smooth } from './route'
 import type { Chunk } from './world'
-import { side } from './materials'
+import { contact } from './profile'
 import { signAtlas } from './stopAtlas'
 import cedar from './art/stop-cedar-diff.webp'
 import normal from './art/stop-cedar-nor_gl.webp'
@@ -148,7 +148,8 @@ function builder(chunk: Chunk, r: Route, d: number, pivot = 0) {
   const transform = new T.Matrix4().makeRotationY(yaw)
   transform.elements[1] = -grade * Math.sin(yaw)
   transform.elements[9] = grade * Math.cos(yaw)
-  transform.setPosition(r.x(d) + pivot, r.y(d), chunk.idNum * L - d)
+  const anchor = contact(r, d, pivot)
+  transform.setPosition(anchor.x, anchor.y, chunk.idNum * L - d)
   root.matrixAutoUpdate = false
   root.matrix.copy(transform)
   chunk.add(root)
@@ -195,7 +196,7 @@ function builder(chunk: Chunk, r: Route, d: number, pivot = 0) {
     parts[1].add(plane, x - pivot, y, z, w, h, 1, tint, roll, turn, tile, 1)
   }
   function shadow(x: number, z: number, w: number, l: number) {
-    parts[4].add(floor, x - pivot, 0.049, z, w, 1, l, 0, 0, 0, 0, 4)
+    parts[4].add(floor, x - pivot, 0.012, z, w, 1, l, 0, 0, 0, 0, 4)
   }
   function finish() {
     parts.forEach((s, i) => s.bake(i === 2 ? detail : root, i))
@@ -208,32 +209,6 @@ function builder(chunk: Chunk, r: Route, d: number, pivot = 0) {
   return { block, cylinder, panel, shadow, finish, root }
 }
 type Builder = ReturnType<typeof builder>
-
-// Draw the parking surface with the exact same metric UVs, lights and rain as the turnout.
-function apron(chunk: Chunk, r: Route, f: Stop) {
-  const vs: number[] = [],
-    uv: number[] = [],
-    idx: number[] = []
-  for (let i = -29; i <= 29; i++) {
-    const s = f.d + i,
-      base = vs.length / 3,
-      edge = 29 - 6 * smooth((Math.abs(i) - 24) / 5)
-    for (const u of [r.branch(s, f) + 2.35, edge]) {
-      vs.push(r.x(s) + u, r.y(s) + 0.024, chunk.idNum * L - s)
-      uv.push(u, (f.d % 9216) + i)
-    }
-    if (i > -29) idx.push(base - 2, base - 1, base, base, base - 1, base + 1)
-  }
-  const geo = new T.BufferGeometry()
-  geo.setAttribute('position', new T.Float32BufferAttribute(vs, 3))
-  geo.setAttribute('uv', new T.Float32BufferAttribute(uv, 2))
-  geo.setIndex(idx)
-  geo.computeVertexNormals()
-  const mesh = new T.Mesh(geo, side)
-  mesh.receiveShadow = true
-  chunk.add(mesh)
-  chunk.mirrors.push(mesh)
-}
 
 function windowBay(b: Builder, x: number, z: number, width: number, tile: number, turn = 0, tint = 0xffffff) {
   const { block, panel } = b
@@ -337,12 +312,26 @@ function cabin(b: Builder, x: number, w: number, l: number, brand: number, kind:
   panel(tile, x, 1.81, z + 0.228, 0.755, 1.13)
   cylinder(x + 0.42, 1.24, z + 0.268, 0.052, 0.365, ivory)
   block(x, 0.102, z + 0.58, w * 0.83, 0.237, 1.11, stone)
+  // A drip edge, riser and a recessed mat ground the entry in the apron.
+  block(x, .054, z + 1.28, 1.89, .134, .38, 0x757570, 2)
+  block(x, .228, z + .59, 1.29, .022, .63, 0x342f28, 2)
+  shadow(x, z + 1.06, 3.14, 1.78)
+  shadow(x, 0, w + 3.1, l + 3.4)
+  for (const sign of [-1, 1]) {
+    const pipe = x + sign * (w * .5 + .16)
+    block(pipe + .21*sign, h-.35, -z+.23, .48, .097, .12, metal, 2)
+    for (const y of [.35, h*.49, h-.68]) {
+      cylinder(pipe,y,-z+.23,.142,.051,stone)
+      block(pipe-.075*sign,y,-z+.23,.14,.042,.052,metal,2)
+    }
+    block(pipe, .071, -z+.23, .41, .15, .55, stone, 2)
+    shadow(pipe,-z+.23,.94,.87)
+  }
   if (home) {
     block(x, 2.81, z + 0.45, 2.35, 0.17, 1.45, sheet)
     for (const s of [-1, 1]) block(x + s * 0.95, 1.41, z + 1, 0.122, 2.82, 0.122, trim)
     return
   }
-  shadow(x, 0, w + 3.1, l + 3.4)
   block(x, 3.53, z + 0.316, w * 0.7, 1.28, 0.249, metal)
   panel(coffee ? brand : brand + 3, x, 3.53, z + 0.447, w * 0.68, 1.164)
   const sideCount = coffee ? 3 : 4
@@ -523,6 +512,13 @@ export function stopSite(chunk: Chunk, r: Route, f: Stop) {
   }
   board.block(u, 2.59, 0, 2.83, 1.477, 0.084, metal)
   board.panel(ford ? (f.side < 0 ? 12 : 13) : kind === 'rest' ? 14 : logo + 6, u, 2.59, 0.05, 2.801, 1.45)
+  for (const y of [2.05, 3.13]) {
+    board.block(u,y,-.066,2.64,.077,.046,stone,2)
+    for (const side of [-1,1]) {
+      board.block(u+side*.893,y,-.143,.159,.059,.041,metal,2)
+      board.block(u+side*.893,y,.056,.039,.039,.018,stone,2,Math.PI/4)
+    }
+  }
   board.finish()
   if (ford) {
     const barrier = builder(chunk, r, d - 28)
@@ -544,7 +540,6 @@ export function stopSite(chunk: Chunk, r: Route, f: Stop) {
     })
     return
   }
-  apron(chunk, r, f)
   const site = builder(chunk, r, d, 9.6),
     { block, shadow } = site
   for (let k = 0; k < 5; k++) {
@@ -593,7 +588,11 @@ export function roadSign(chunk: Chunk, r: Route, s: number) {
   cylinder(x,1.392,-.072,.078,3.029,stone,0)
   cylinder(x,.104,-.072,.118,.24,metal,0)
   for (const y of [2.16,2.74]) cylinder(x,y,-.072,.103,.057,metal)
-  shadow(x,-.072,.49,.48)
+  shadow(x,-.072,.55,.53)
+  for (const y of [2.16,2.74]) {
+    block(x,y,-.055,.46,.045,.036,stone,2)
+    block(x,y,.052,.033,.033,.015,metal,2,Math.PI/4)
+  }
   const bend = r.slope(s + 70) - r.slope(s)
   if (Math.abs(bend) > 0.23) {
     block(x, 2.476, 0, 0.975, 0.975, 0.069, metal, 0, Math.PI * 0.25)

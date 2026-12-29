@@ -17,7 +17,7 @@ test('Generation depends on the seed and chunk, never visit order', () => {
   const a = generate(1970, 2, 0.86)
   const b = generate(1971, 2, 0.86)
   assert.deepEqual(generate(1970, 2, 0.86), a)
-  assert.notDeepEqual(a.street, b.street)
+  assert.notDeepEqual(a.ground, b.ground)
   assert.notDeepEqual(a.trees, b.trees)
 })
 test('Positions of all strip boundaries coincide after origin shifts', () => {
@@ -26,8 +26,6 @@ test('Positions of all strip boundaries coincide after origin shifts', () => {
       b = generate(1970, id + 1, 0.8)
     for (const [name, n] of [
       ['ground', a.width],
-      ['street', 3],
-      ['side', 3],
       ['water', 2],
     ]) {
       const last = a[name].slice(-n * 5),

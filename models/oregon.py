@@ -1,4 +1,4 @@
-"""Blender 5.2. Run in a fresh background scene with the project as cwd.
+"""Blender 4.3 / 5.2. Run in a fresh background scene with the project as cwd.
 Authoring coordinates: metres, Y up, driver looking down -Z.
 """
 import bpy, bmesh, math, struct
@@ -84,6 +84,14 @@ for k in [-1.47,0,1.47]:
 for h in [.68,1.67,1.9]:
     r=.16 if h<1 else .148
     revolve(0,h,0,[(0,r),(.004,r+.002),(.026,r+.002),(.03,r)],0x625841 if h<1 else 0xaaa090,16)
+# Through-bolted service tag, grounding wire, and retaining clips.
+cord([(.015,y,r) for y,r in [(-.1,.176),(.2,.163),(1.6,.152),(5.4,.131),(7.5,.116)]],.006,0x443329)
+for y in [.49,1.42,2.38,3.54,4.7]:
+    r=.162-.006*y
+    cord([(-.006,y,r),(.008,y,r+.011),(.021,y,r+.011),(.036,y,r-.004)],.004,0x999389)
+loft([[(.068*u,1.78+.038*v,z) for u,v in [squircle(a,.3) for a in circle(12)]] for z in [.134,.155]],0xab8546)
+for x in [-.05,.05]:
+    revolve(x,1.78,.155,[(0,.006),(.003,.005)],0x3e3733,6,2)
 # Slim flexible delineator, sprung flange, black panel, lens and two fixing studs.
 use('marker')
 def blade(y,w,d):
@@ -111,6 +119,12 @@ loft([[(x,y,z) for x,z in post] for y in [-.98,-.84,.113,.121]],0x83837e)
 for h in [-.077,.077]:
     revolve(0,h,0,[(-.14,.017),(-.137,.023),(-.118,.023),(-.113,.011),(.094,.011),(.096,.022),(.116,.022),(.125,.013)],0xc5c5b9,8,0)
 
+# Overlap plate and domed fasteners at each joint, visible from both sides.
+for sign in [-1,1]:
+    for z in [-.044,.044]:
+        for y in [-.082,.082]:
+            revolve(0,y,z,[(sign*x,r) for x,r in [(.063,.022),(.071,.022),(.074,.016),(.081,.012),(.083,.006)]],0xbfc4c1,10,0)
+    loft([[(sign*x,y,z) for y,z in [(-.12,-.069),(.115,-.069),(.115,.069),(-.12,.069)]] for x in [.058,.064]],0x787975)
 # Rounded safety end, including a black/amber striped end plate.
 use('terminal')
 loft([[(u*w,.017+v*h,z) for u,v in [squircle(t,.43) for t in circle(20)]] for z,w,h in
@@ -154,6 +168,16 @@ for i in range(83):
         (-.241,-.674,1,1),(-.25,-.65,.91,1),(-.266,-.64,.8,1),(-.294,-.64,.3,1),
         (-.302,-.644,.1,1),(-.307,-.66,0,.7),(-.317,-.747,0,0)]])
 loft(rows,0x353639)
+# Inset demister grilles with raised lips following the vinyl sweep.
+for x0,x1 in [(-.395,-.252),(.32,.68),(.737,1.04)]:
+    for j in range(5):
+        z=-.827+.009*j
+        path=[]
+        for i in range(21):
+            x=x0+(x1-x0)*i/20
+            rise=.041*exp(-abs((x-.012)/.246)**4)+.007*exp(-((x-.801)/.31)**2)
+            path.append((x,-.241+.064*(z+.827)+.69*rise,z))
+        cord(path,.0036,0x181a1b if j in [1,2,3] else 0x464344)
 # Outer rolled brow, returned inside edge, and piping under the lip.
 def arch(x):
     return -.186-.019*x*x-.033*abs(x)**8-.121*abs(x)**28-.008*exp(-12*x*x)
@@ -178,12 +202,14 @@ use('rim')
 def rim(a,b):
     ca,sa=cos(a),sin(a)
     grip=exp(-((abs(ca)-.965)/.056)**2)*exp(-((sa-.22)/.42)**2)
-    r=.18+(.016+.006*grip)*cos(b)-.003*grip
+    r=.18+(.017+.007*grip)*cos(b)-.003*grip
     return (ca*r,sa*r,(.018+.003*grip)*sin(b)+.002*grip)
 loft([[rim(a,b) for b in circle(20)] for a in circle(144)],
      lambda i,j,p: 0x282624 if abs(p[0])>.13 else 0x332c28,True)
 cord([rim(a,2.50) for a in circle(136)],.00125,0x0d0e0e,6,True)
-for a in circle(140):
+# Paired herringbone stitches on the inner seam.
+for a in circle(172):
+    cord([rim(a+da,2.56-da*5.) for da in [-.011,.011]],.00074,0x966d50,4)
     cord([rim(a+da,2.44+da*4.4) for da in [-.014,.014]],.00065,0xac8662,4)
 for a in [.7,pi-.7,pi+.65,tau-.65]:
     cord([rim(a,b) for b in circle(20)],.001,0x110e0d,5,True)
@@ -307,7 +333,7 @@ def make(name, data):
     bsdf.inputs['Roughness'].default_value=.36 if name in ['brightwork','lens','knob'] else .61
     vc.location=(-550,280)
     ob.data.materials.append(mat)
-    if name in ['dash','rim','cushion','door','hardware','brightwork','marker']:
+    if name in ['dash','rim','cushion','door','hardware','brightwork','marker','support','rail']:
         bvh=BVHTree.FromPolygons([v.co for v in me.vertices],faces)
     else:bvh=None
     samples=20

@@ -11,14 +11,13 @@ void main(){
   float d=length(v);
   vec3 N=normalize(face);
   #if KIND == 0
-    if(mirrorPass>.5 && (abs(uv0.x)<5.4 || wp.y<head.y-1.45))discard;
     vec3 p=vec3(wp.xy,-uv0.y);
   #else
     vec3 p=vec3(wp.xy,wp.z-phaseZ);
   #endif
   float air=max(airDepth(v),smoothstep(.72*horizon,horizon,d));
   vec3 veil=fogColor(v);
-  if(air>.996){gl_FragColor=vec4(veil,1.);return;}
+  if(air>.996){gl_FragColor=vec4(passColor(veil),1.);return;}
   float patchiness=fbm(p.xz*vec2(.085,1./9.));
   float slope=1.-clamp(N.y,0.,1.);
   float wall=smoothstep(.12,.48,slope+.27*(patchiness-.5));
@@ -90,5 +89,5 @@ void main(){
   lit+=vec3(.057,.061,.064)*spec*moisture*occlusion*(1.-shadow);
   lit*=daylight*daylight;
   lit+=radiance*lamp(wp)*vec3(.92,.74,.5);
-  gl_FragColor=vec4(mix(film(lit),veil,air),1.);
+  gl_FragColor=vec4(passColor(mix(film(lit),veil,air)),1.);
 }
