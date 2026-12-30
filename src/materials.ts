@@ -43,10 +43,12 @@ export const uni = {
   clock: { value: 0 },
   cloud: { value: 0.87 },
   lightOn: { value: 1 },
+  lamps: { value: new T.Vector3() },
   head: { value: new T.Vector3() },
   ahead: { value: new T.Vector3() },
   sunlight: { value: new T.Vector3() },
   reflection: { value: null as T.Texture | null },
+  refPlane: { value: new T.Vector4(0, 1, 0, 0) },
   matrixRef: { value: new T.Matrix4() },
   reflectQ: { value: 1 },
   noiseMap: { value: noise },
@@ -77,6 +79,8 @@ function surface(kind: number, names: string[]) {
   }
   return new T.ShaderMaterial({
     side: T.DoubleSide,
+    transparent: kind === 3,
+    depthWrite: kind !== 3,
     defines: { KIND: kind },
     lights: true,
     uniforms: { ...T.UniformsUtils.clone(T.UniformsLib.lights), ...uni, ...maps },
@@ -90,7 +94,6 @@ function surface(kind: number, names: string[]) {
       varying vec2 uv0;
       varying vec3 wp, face;
       varying float ao;
-      uniform float mirrorPass;
       ${common}
       ${kind === 0 || kind === 4 ? soil : pavement}
     `,
@@ -130,7 +133,7 @@ export const dome = new T.Mesh(
         banks+=vec3(.17,.16,.135)*daylight*smoothstep(.88,2.4,diffuse);
         vec3 col=mix(air,banks,cloud);
         col+=daylight*vec3(.39,.32,.21)*glare*(1.-.84*cloud);
-        gl_FragColor=vec4(mix(mist,col,smoothstep(.005,.15,h)),1.);
+        gl_FragColor=vec4(passColor(mix(mist,col,smoothstep(.005,.15,h))),1.);
       }`,
   })
 )

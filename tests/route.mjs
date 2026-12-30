@@ -17,19 +17,25 @@ test('Generation depends on the seed and chunk, never visit order', () => {
   const a = generate(1970, 2, 0.86)
   const b = generate(1971, 2, 0.86)
   assert.deepEqual(generate(1970, 2, 0.86), a)
-  assert.notDeepEqual(a.street, b.street)
+  assert.notDeepEqual(a.ground, b.ground)
   assert.notDeepEqual(a.trees, b.trees)
 })
 test('Positions of all strip boundaries coincide after origin shifts', () => {
   for (const id of [-2, 0, 1, 6, 9, 10, 14, 15, 62, 63, 10000000]) {
     const a = generate(1970, id, 0.8),
       b = generate(1970, id + 1, 0.8)
-    for (const [name, n] of [
-      ['ground', a.width],
-      ['street', 3],
-      ['side', 3],
-      ['water', 2],
-    ]) {
+    const shore = (data, z) => {
+      const set = new Set()
+      for (let i = 0; i < data.water.length; i += 5)
+        if (data.water[i + 2] === z) set.add([data.water[i], data.water[i + 1], data.water[i + 3]].join(','))
+      return set
+    }
+    assert.deepEqual(shore(a, -L), shore(b, 0))
+    assert.deepEqual(
+      (a.bed ?? a.ground).slice(-a.width * 5).filter((_, i) => i % 5 < 2),
+      (b.bed ?? b.ground).slice(0, b.width * 5).filter((_, i) => i % 5 < 2)
+    )
+    for (const [name, n] of [['ground', a.width]]) {
       const last = a[name].slice(-n * 5),
         first = b[name]
       for (let j = 0; j < n * 5; j += 5) {
@@ -61,6 +67,7 @@ test('Objects clear the main road, side lanes, service lots and water', () => {
 test('A complete drive can visit two services and rejoin without drift', () => {
   const p = newTrip(),
     drive = new Drive(p)
+  drive.input('KeyC')
   for (const id of [0, 1]) {
     const f = drive.route.stop(id)
     for (let i = 0; i < 5000 && !drive.service; i++) {
@@ -87,6 +94,7 @@ test('High water detours on either side, dry weather drains the road', () => {
       f = car.route.stop(2)
     for (let i = 0; i < 420; i++) forecastStep(p, 0.1, false, 12)
     assert.ok(car.closed)
+    car.input('KeyC')
     p.s = f.d - 226
     p.v = 16
     let pass = false
@@ -130,6 +138,7 @@ test('Manual acceleration, lateral input, braking, parking and auto resume', () 
 test('Long run crosses many shifts and climate transitions without invalid values', () => {
   const p = newTrip(39271, 23, 6),
     car = new Drive(p)
+  car.input('KeyC')
   for (let i = 0; i < 40000; i++) {
     forecastStep(p, 0.09, true, 60)
     car.update(0.09)

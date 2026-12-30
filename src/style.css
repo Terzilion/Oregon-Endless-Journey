@@ -861,3 +861,25 @@ output {
     animation: none;
   }
 }
+
+#command {
+  position: fixed;
+  bottom: 5vh;
+  left: 5vw;
+  width: min(90vw, 680px);
+  padding: 1em;
+  background: #10191bf2;
+  color: #e7eae4;
+  border-left: 3px solid var(--gold);
+  font: 15px/1.6 monospace;
+}
+#command input {
+  display: block;
+  background: transparent;
+  color: white;
+  font: inherit;
+  width: 100%;
+  margin-top: .5em;
+}
+#command output { color: var(--gold); }
+.no-hud :is(#tools,#toast,#hint,#debug) { display: none; }

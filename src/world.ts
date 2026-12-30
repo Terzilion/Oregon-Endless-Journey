@@ -1,8 +1,12 @@
+import type { Drive } from './drive'
+import { Wagon } from './vehicle'
+import { Flight, type Pose } from './freecam'
 import * as T from 'three'
 import WorkerURL from './worker?worker&inline'
-import { Route, L, clamp } from './route'
+import { Route, L, EDGE, clamp } from './route'
 import { poleOffset, type Data, type distant } from './generate'
 import { dome, illuminate, ground, street, side, water, uni, rock, tile } from './materials'
+import { contact, sampleGrid, step, triangles } from './profile'
 import { plantForest } from './forest'
 import { model } from './models'
 import { talus } from './rocks'
@@ -78,23 +82,110 @@ export class Batch {
   line(a: T.Vector3, b: T.Vector3, w: number) {
     temp.position.lerpVectors(a, b, 0.5)
     temp.scale.set(w, a.distanceTo(b), w)
-    temp.quaternion.setFromUnitVectors(up, new T.Vector3().subVectors(b, a).normalize())
+    const axis = new T.Vector3().subVectors(b, a).normalize()
+    // Keep the W beam upright through bends. Its local Y is the span.
+    if (this.mesh.geometry.name === 'rail') {
+      const across = new T.Vector3().crossVectors(axis, up).normalize()
+      temp.quaternion.setFromRotationMatrix(
+        new T.Matrix4().makeBasis(across, axis, across.clone().cross(axis))
+      )
+    } else temp.quaternion.setFromUnitVectors(up, axis)
     temp.updateMatrix()
     this.mesh.setMatrixAt(this.mesh.count++, temp.matrix)
   }
 }
-function strip(points: Float32Array, width: number, material: T.Material, parent: T.Object3D) {
+const concrete = new T.MeshStandardMaterial({
+  color: 0x9a9285,
+  roughness: 0.92,
+  normalMap: tile('gravel-n'),
+  normalScale: new T.Vector2(0.11, 0.11),
+})
+const bridgeSteel = new T.MeshStandardMaterial({
+  color: 0x959893,
+  roughness: 0.48,
+  metalness: 0.59,
+  roughnessMap: tile('zinc-p'),
+})
+const pier = new T.CylinderGeometry(0.42, 0.52, 1, 14)
+function bridge(chunk: Chunk, route: Route, start: number) {
+  // Up to 25 two-metre bays including ramps. Each has five concrete
+  // members, at most one crosshead and six rail members.
+  const bays = Math.ceil(50 / step)
+  const slab = new Batch(chunk, concrete, 6 * bays)
+  const columns = new Batch(chunk, concrete, 12, pier)
+  const rails = new Batch(chunk, bridgeSteel, 6 * bays)
+  for (let i = 0; i < L; i += step) {
+    const s = start + i,
+      f = route.near(s)
+    if (f.kind !== 'ford' || Math.abs(s + 1 - f.d) >= 25) continue
+    const u = f.side * 16
+    const point = (ds: number, offset: number, y: number) =>
+      new T.Vector3(route.x(s + ds) + u + offset, route.y(s + ds) + y, -i - ds)
+    // The deck sections are sheared in X like the road grid. Do not rotate
+    // them about their centres, which opens wedges on the outside of curves.
+    const span = (batch: Batch, offset: number, y: number, w: number, h: number) => {
+      const a = point(0, offset, y),
+        b = point(step, offset, y)
+      const m = new T.Matrix4().makeBasis(new T.Vector3(w, 0, 0), new T.Vector3(0, h, 0), a.clone().sub(b))
+      m.setPosition(a.lerp(b, 0.5))
+      batch.mesh.setMatrixAt(batch.mesh.count++, m)
+    }
+    span(slab, 0, 1.15, 4.9, 0.288)
+    for (const dir of [-1, 1]) {
+      span(slab, dir * 1.52, 0.81, 0.38, 0.43)
+      span(slab, dir * 2.39, 1.36, 0.18, 0.27)
+      span(rails, dir * 2.39, 2.13, 0.098, 0.104)
+      span(rails, dir * 2.39, 1.83, 0.07, 0.092)
+      const post = point(0, dir * 2.39, 1.8)
+      rails.put(post.x, post.y, post.z, 0.095, 0.72, 0.095)
+      if (s % 12 === 0) {
+        const c = point(0, dir * 1.5, -1.11)
+        columns.put(c.x, c.y, c.z, 1, 3.35, 1)
+      }
+    }
+    if (s % 12 === 0) {
+      const cross = point(0, 0, 0.39)
+      slab.put(cross.x, cross.y, cross.z, 4.32, 0.44, 1.15)
+    }
+  }
+  slab.mesh.castShadow = columns.mesh.castShadow = rails.mesh.castShadow = true
+}
+
+function strip(
+  points: Float32Array,
+  width: number,
+  material: T.Material | T.Material[],
+  parent: T.Object3D,
+  deck?: Float32Array
+) {
   const g = new T.BufferGeometry(),
-    buf = new T.InterleavedBuffer(points, 5),
-    indices = []
+    buf = new T.InterleavedBuffer(points, 5)
   g.setAttribute('position', new T.InterleavedBufferAttribute(buf, 3, 0))
   g.setAttribute('uv', new T.InterleavedBufferAttribute(buf, 2, 3))
-  for (let i = width; i < points.length / 5; i++)
-    if (i % width !== 0) {
-      indices.push(i - width - 1, i - width, i - 1, i, i - 1, i - width)
+  if (width) {
+    const groups = triangles(points, width, Array.isArray(material))
+    if (deck) {
+      const elevated: number[] = [],
+        atGrade: number[] = []
+      const faces = groups[2]
+      for (let j = 0; j < faces.length; j += 3) {
+        const tri = faces.slice(j, j + 3)
+        if (tri.some((i) => points[i * 5 + 1] !== deck[i * 5 + 1])) {
+          groups[0].push(...tri)
+          for (const i of tri) elevated.push(...deck.subarray(i * 5, i * 5 + 5))
+        } else atGrade.push(...tri)
+      }
+      groups[2] = atGrade
+      if (elevated.length) strip(new Float32Array(elevated), 0, side, parent)
     }
-  g.setIndex(indices)
-  if (material === ground) g.computeVertexNormals()
+    const indices: number[] = []
+    for (const [index, faces] of groups.entries()) {
+      if (faces.length && Array.isArray(material)) g.addGroup(indices.length, faces.length, index)
+      for (const vertex of faces) indices.push(vertex)
+    }
+    g.setIndex(indices)
+  }
+  if (material !== water) g.computeVertexNormals()
   const mesh = new T.Mesh(g, material)
   parent.add(mesh)
   mesh.receiveShadow = true
@@ -104,6 +195,7 @@ export class Chunk extends T.Group {
   mid = new T.Group()
   near = new T.Group()
   mirrors: T.Mesh[] = []
+  grid?: Float32Array
   idNum = 0
   density = 0
   extras: ((s: number, flood: boolean) => void)[] = []
@@ -111,13 +203,17 @@ export class Chunk extends T.Group {
   build(data: Data, route: Route) {
     this.idNum = data.id
     this.add(this.mid, this.near)
-    const terrain = strip(data.ground, data.width, ground, this)
-    terrain.geometry.setAttribute('cover', new T.BufferAttribute(data.cover, 1))
-    this.mirrors.push(
-      strip(data.street, 3, street, this),
-      strip(data.side, 3, side, this),
-      strip(data.water, 2, water, this)
+    this.grid = data.ground
+    const terrain = strip(
+      data.bed ?? data.ground,
+      data.width,
+      [ground, street, side],
+      this,
+      data.bed ? data.ground : undefined
     )
+    terrain.geometry.setAttribute('cover', new T.BufferAttribute(data.cover, 1))
+    if (data.water.length) this.mirrors.push(strip(data.water, 0, water, this))
+    if (data.bed) bridge(this, route, data.id * L)
     plantForest(this, data, route)
     for (let i = 0; i < stones.length; i++) {
       const list = data.rocks.filter((v) => Math.floor(v[4] * stones.length) === i)
@@ -131,14 +227,13 @@ export class Chunk extends T.Group {
     const cats = new Batch(this.mid, reflect, data.posts.length, model('lens'))
     const sticks = new Batch(this, wood, data.poles.length, model('cedar'))
     const insulators = new Batch(this.mid, zinc, data.poles.length, model('hardware'))
-    const feet = new Batch(this.near, shade, data.posts.length + data.poles.length, patch)
+    const feet = new Batch(this.near, shade, data.posts.length + data.poles.length + L / 2, patch)
     const wires = new Batch(this.mid, cable, data.poles.length * 24, wire)
     markers.mesh.castShadow = sticks.mesh.castShadow = true
-    for (const [x, , z, , side] of data.posts) {
+    for (const [x, foot, z, , side] of data.posts) {
       const s = data.id * L - z,
         yaw = -Math.atan(route.slope(s)) - 0.08 * side
       const h = 0.96 + 0.045 * Math.sin(s * 3.13)
-      const foot = route.height(s, side * 5) - 0.065
       feet.put(x, foot + 0.007, z, 0.49, 1, 0.43, yaw)
       markers.put(x, foot, z, 1, h, 1, yaw, color.setScalar(0.91 + 0.085 * Math.cos(s + side)))
       cats.put(x, foot, z, 1, h, 1, yaw, color.setHex(side > 0 ? 0xfffcf5 : 0xffba39))
@@ -146,12 +241,11 @@ export class Chunk extends T.Group {
     const start = data.id * L
     for (const [x, y, z, , s] of data.poles) {
       sticks.put(x, y, z, 1, 1, 1, 0, color.setScalar(0.78 + 0.18 * Math.cos(s * 0.23)))
-      feet.put(x, y - 0.05, z, 0.95, 1, 0.93)
+      feet.put(x, y + 0.008, z, 0.95, 1, 0.93)
       insulators.put(x, y, z, 1, 1, 1)
+      const offset = poleOffset(route, s + 48)
+      const { x: end, y: ey } = contact(route, s + 48, offset)
       for (const k of [-1.47, 0, 1.47]) {
-        const offset = poleOffset(route, s + 48)
-        const end = route.x(s + 48) + offset,
-          ey = route.height(s + 48, offset)
         const saddle = k === 0 ? 8.91 : 8.5
         let a = new T.Vector3(x + k, y + saddle, z)
         for (let i = 1; i <= 8; i++) {
@@ -181,7 +275,7 @@ export class Chunk extends T.Group {
       if (current) {
         const { side } = route.near(s)
         const point = (a: number) =>
-          new T.Vector3(route.x(s + a) - side * 4.77, route.y(s + a) + 0.73, -i - a)
+          new T.Vector3(route.x(s + a) - side * 4.77, route.height(s + a, -side * 4.77) + 0.73, -i - a)
         const a = point(0),
           b = point(4)
         rail ??= new Batch(this.mid, zinc, L / 4, model('rail'))
@@ -190,6 +284,7 @@ export class Chunk extends T.Group {
         const anchor = (p: T.Vector3, ds: number, end: boolean) => {
           const yaw = -Math.atan(route.slope(s + ds))
           support!.put(p.x - 0.113 * side, p.y, p.z, 1, 1, 1, yaw)
+          feet.put(p.x - 0.113 * side, p.y - 0.727, p.z, 0.63, 1, 0.52, yaw)
           if (end) {
             ends ??= new Batch(this.mid, plastic, L / 2, model('terminal'))
             ends.put(p.x, p.y, p.z, 1, 1, 1, yaw + (ds ? Math.PI : 0))
@@ -205,11 +300,16 @@ export class Chunk extends T.Group {
     if (data.id % 2 === 0 && Math.abs(route.near(start + 62).d - start - 62) > 175)
       roadSign(this, route, start + 62)
     this.traverse((m) => {
-      if (m instanceof T.InstancedMesh) m.computeBoundingSphere()
+      if (m instanceof T.InstancedMesh) {
+        if (m.count > m.instanceMatrix.count)
+          throw new RangeError('Instance buffer overflow in chunk ' + data.id)
+        m.computeBoundingSphere()
+      }
     })
     return this
   }
   recycle() {
+    this.grid = undefined
     this.removeFromParent()
     this.traverse((o) => {
       if (o instanceof T.InstancedMesh) o.dispose()
@@ -253,6 +353,11 @@ export class World {
   frames = 0
   elapsed = 0
   mirror = new T.PerspectiveCamera()
+  private plane = new T.Plane()
+  private normal = new T.Vector3()
+  private direction = new T.Vector3()
+  private clip = new T.Vector4()
+  private corner = new T.Vector4()
   rear = new T.PerspectiveCamera(26, 3.5, 0.15, 485)
   private rearHidden: T.Group[] = []
   fov = 64
@@ -292,7 +397,9 @@ export class World {
     const w = innerWidth,
       h = innerHeight
     this.camera.aspect = w / h
-    this.camera.fov = clamp(this.fov * Math.max(1, 1.58 / this.camera.aspect), 48, 96)
+    this.camera.fov = this.fly
+      ? this.fov
+      : clamp(this.fov * (this.chase ? 0.76 : 1) * Math.max(1, 1.58 / this.camera.aspect), 48, 96)
     this.camera.updateProjectionMatrix()
     this.renderer.setPixelRatio(Math.min(1.5, devicePixelRatio) * this.q.scale * this.factor)
     this.renderer.setSize(w, h)
@@ -351,26 +458,17 @@ export class World {
     this.pool.push(c)
     this.active.delete(i)
   }
-  fly: { x: number; y: number; s: number; yaw: number; pitch: number } | null = null
-  flySpeed = 17
+  fly: Pose | null = null
+  flight = new Flight()
+  chase = false
+  chaseYaw = 0
+  chasePitch = 0.22
+  private wagon?: Wagon
+  private aim = new T.Vector3()
   toggleFly() {
+    this.flight.stop()
     const { position: p, rotation: r } = this.camera
     this.fly = this.fly ? null : { x: p.x, y: p.y, s: this.origin - p.z, yaw: r.y, pitch: r.x }
-  }
-  moveFly(keys: Set<string>, dt: number) {
-    const f = this.fly!
-    const speed =
-      dt *
-      (keys.has('ShiftLeft') || keys.has('ShiftRight') ? Math.min(510, this.flySpeed * 30) : this.flySpeed)
-    const axis = (a: string, b: string) => Number(keys.has('Key' + a)) - Number(keys.has('Key' + b))
-    const forward = axis('W', 'S'),
-      side = axis('D', 'A'),
-      flat = forward * Math.cos(f.pitch),
-      vertical = axis('E', 'Q') + forward * Math.sin(f.pitch),
-      step = speed / Math.max(1, Math.hypot(flat, side, vertical))
-    f.x += step * (side * Math.cos(f.yaw) - flat * Math.sin(f.yaw))
-    f.s += step * (flat * Math.cos(f.yaw) + side * Math.sin(f.yaw))
-    f.y += step * vertical
   }
   stream(s: number) {
     const t = performance.now(),
@@ -378,13 +476,12 @@ export class World {
     const behind = this.fly ? this.q.range : 2
     const inRange = (i: number) => i >= center - behind && i <= center + this.q.range
     for (const i of this.active.keys()) if (!inRange(i)) this.release(i)
-    for (const id of [
-      center,
-      center + 1,
-      center - 1,
-      ...Array.from({ length: behind - 1 }, (_, i) => center - 2 - i),
-      ...Array.from({ length: this.q.range - 1 }, (_, i) => i + 2 + center),
-    ]) {
+    const order = [center]
+    for (let d = 1; d <= Math.max(behind, this.q.range); d++) {
+      if (d <= this.q.range) order.push(center + d)
+      if (d <= behind) order.push(center - d)
+    }
+    for (const id of order) {
       if (this.pending.size >= 5) break
       if (this.active.get(id)?.density !== this.q.density && !this.pending.has(id)) {
         this.pending.add(id)
@@ -404,7 +501,7 @@ export class World {
       const data = this.ridges.shift()!
       this.distantPending.delete(data.id)
       if (data.id > last && data.id <= last + 6) {
-        const mesh = strip(data.ground, data.width, ground, this.scene)
+        const mesh = strip(data.bed ?? data.ground, data.width, ground, this.scene)
         mesh.geometry.setAttribute(
           'cover',
           new T.BufferAttribute(new Float32Array(data.ground.length / 5).fill(1), 1)
@@ -435,7 +532,7 @@ export class World {
       c.mid.visible = d < 215
       for (const tick of c.extras) tick(s, uni.pond.value > 0.72)
     }
-    return this.active.has(center) && this.active.has(center + 1)
+    return this.active.has(center) && this.active.has(center + 1) && this.active.has(center - 1)
   }
   rearView(target: T.WebGLRenderTarget, slope: number) {
     const { rear, renderer: r, scene } = this
@@ -460,40 +557,145 @@ export class World {
     for (const mesh of this.ranges.values()) mesh.visible = true
     uni.reflectQ.value = prev
   }
-  render(s: number, u: number, slope: number, tilt: number, eye: T.PerspectiveCamera, dt: number) {
+  surface(s: number, u: number) {
+    const id = Math.floor(s / L),
+      along = (s - id * L) / step
+    const grid = this.active.get(id)?.grid
+    return grid ? sampleGrid(grid, Math.floor(along), along % 1, u) : contact(this.route, s, u)
+  }
+  private heightAt(s: number, x: number) {
+    const center = this.surface(s, 0)
+    return this.surface(s, x - center.x).y
+  }
+  render(
+    s: number,
+    u: number,
+    slope: number,
+    tilt: number,
+    eye: T.PerspectiveCamera,
+    dt: number,
+    drive?: Drive
+  ) {
     const { camera: cam, renderer: r, scene, route, mirror } = this
-    const y = this.fly ? route.y(this.fly.s) : route.height(s, u),
-      grade = (route.y(s + 5) - route.y(s - 5)) * 0.1
-    cam.position.set(route.x(s) + u, y + 1.415 + Math.sin(s * 1.82) * 0.004, this.origin - s)
-    cam.rotation.set(Math.atan(grade), -Math.atan(slope), tilt, 'YXZ')
-    cam.translateX(eye.position.x).translateY(eye.position.y).translateZ(eye.position.z)
+    const focus = this.fly?.s ?? s
+    const base = this.surface(focus, this.fly ? 0 : u)
+    const y = base.y
+    const du = this.fly ? 0 : slope - route.slope(s)
+    const grade =
+      (this.surface(focus + 2, this.fly ? 0 : u + 2 * du).y -
+        this.surface(focus - 2, this.fly ? 0 : u - 2 * du).y) /
+      4
+    const exterior = this.chase || !!this.fly
+    const car = this.fly && Math.abs(focus - s) < 110 ? this.surface(s, u) : base
+    const yaw = -Math.atan(slope)
+    if (this.wagon) this.wagon.visible = false
+    if (
+      exterior &&
+      drive &&
+      Math.abs(focus - s) < 110 &&
+      (!this.fly || Math.hypot(this.fly.x - car.x, this.fly.y - car.y - 0.8, focus - s) > 1.65)
+    ) {
+      if (!this.wagon) {
+        this.wagon = new Wagon()
+        scene.add(this.wagon)
+      }
+      this.wagon.visible = true
+      this.wagon.update(drive, this.origin, [car.x, car.y, this.origin - s], (at, x) => this.heightAt(at, x))
+    }
+    cam.position.set(base.x, y + 1.258 + (drive?.heave ?? 0), this.origin - s)
+    cam.rotation.set(Math.atan(grade / Math.hypot(1, slope)) + (drive?.pitch ?? 0), yaw, tilt, 'YXZ')
+    cam.translateX(-0.36).translateX(eye.position.x).translateY(eye.position.y).translateZ(eye.position.z)
     cam.quaternion.multiply(eye.quaternion)
     if (this.fly) {
       const f = this.fly
       cam.position.set(f.x, f.y, this.origin - f.s)
       cam.rotation.set(f.pitch, f.yaw, 0, 'YXZ')
+    } else if (this.chase) {
+      const angle = yaw + this.chaseYaw
+      const range = 6.9 * Math.cos(this.chasePitch)
+      const x = base.x + range * Math.sin(angle),
+        z = range * Math.cos(angle)
+      const height = Math.max(
+        this.heightAt(s - z, x) + 0.63,
+        y + 1.12 + 6.9 * Math.sin(this.chasePitch) - grade * z
+      )
+      cam.position.set(x, height, this.origin - s + z)
+      cam.lookAt(
+        this.aim.set(base.x - Math.sin(angle) * 0.8, y + 1.07, this.origin - s - Math.cos(angle) * 0.8)
+      )
     }
     cam.updateMatrixWorld()
     dome.position.copy(cam.position)
     uni.head.value.copy(cam.position)
-    uni.ahead.value.set(slope, grade, -1).normalize()
+    if (Math.abs(focus - s) > 100) uni.lightOn.value = 0
+    uni.lamps.value.set(car.x, car.y + 0.71, this.origin - s)
+    uni.ahead.value.set(slope, this.fly ? (route.y(s + 2) - route.y(s - 2)) / 4 : grade, -1).normalize()
     this.fog.color.setRGB(uni.mist.value.x, uni.mist.value.y, uni.mist.value.z, T.SRGBColorSpace)
     this.fog.density = uni.haze.value * 0.84
-    this.scene.environmentIntensity = 0.22 * uni.daylight.value ** 2
-    this.amb.intensity = uni.daylight.value ** 2 * 1.69 + 0.045
+    this.scene.environmentIntensity = 0.028 + 0.192 * uni.daylight.value ** 2
+    this.amb.intensity = uni.daylight.value ** 2 * 1.63 + 0.105
     this.sun.intensity = (1 - 0.81 * uni.cloud.value) * uni.daylight.value * 2.15
     this.sun.target.position.copy(cam.position).addScaledVector(uni.ahead.value, 21)
     this.sun.position.copy(this.sun.target.position).addScaledVector(uni.sunlight.value, 88)
     r.shadowMap.needsUpdate = this.q.shadows > 0
     r.info.reset()
     if (this.q.reflections > 0) {
+      // Fit a tangent plane at the camera's station. The route shears
+      // along X, so subtract the crossfall component from the grade.
+      const lateral = cam.position.x - base.x
+      const { inner, outer } = route.bounds(focus, Math.sign(lateral))
+      const onTurnout = Math.abs(lateral) > (EDGE + inner) / 2 && outer - inner > 1
+      const offset = !this.fly
+        ? u
+        : onTurnout
+          ? Math.sign(lateral) * clamp(Math.abs(lateral), inner + 0.5, outer - 0.5)
+          : clamp(lateral, -EDGE + 0.5, EDGE - 0.5)
+      const here = this.surface(focus, offset)
+      const cross = this.surface(focus, offset + 0.5).y - this.surface(focus, offset - 0.5).y
+      const longitudinal = (this.surface(focus + 3, offset).y - this.surface(focus - 3, offset).y) / 6
+      const n = this.normal.set(-cross, 1, longitudinal - cross * route.slope(focus)).normalize()
+      // Share a single planar pass. From the bank, fit it to the lake or
+      // creek instead of projecting a sloping section of highway onto water.
+      const f = route.near(focus)
+      const river = f.kind === 'ford'
+      const eyeSide = lateral * f.side
+      const waterView =
+        this.fly &&
+        Math.abs(focus - f.d) < 183 &&
+        ((eyeSide < -5.3 && (river || f.kind === 'rest')) ||
+          (river && eyeSide > 5.3 && Math.abs(focus - f.d) < 25 && cam.position.y < route.y(focus) + 1.2))
+      const anchor = this.direction.set(here.x, here.y, this.origin - focus)
+      if (waterView) {
+        const level = route.y(river ? focus : f.d) - 1.12
+        n.set(0, 1, river ? (route.y(focus + 1) - route.y(focus - 1)) / 2 : 0).normalize()
+        anchor.y = level
+      }
+      const plane = this.plane.setFromNormalAndCoplanarPoint(n, anchor)
+      uni.refPlane.value.set(n.x, n.y, n.z, plane.constant)
       mirror.copy(cam)
-      mirror.position.y = 2 * y - cam.position.y
-      mirror.rotation.x = -cam.rotation.x
-      mirror.rotation.z = -cam.rotation.z
+      mirror.position.addScaledVector(n, -2 * plane.distanceToPoint(cam.position))
+      mirror.up.set(0, 1, 0).applyQuaternion(cam.quaternion).reflect(n).negate()
+      mirror.lookAt(cam.getWorldDirection(this.direction).reflect(n).add(mirror.position))
       mirror.updateMatrixWorld()
       uni.matrixRef.value.multiplyMatrices(mirror.projectionMatrix, mirror.matrixWorldInverse)
+      // Oblique near plane rejects geometry under the road in every material.
+      plane.applyMatrix4(mirror.matrixWorldInverse)
+      const clip = this.clip.set(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant)
+      const corner = this.corner
+        .set(Math.sign(clip.x), Math.sign(clip.y), 1, 1)
+        .applyMatrix4(mirror.projectionMatrixInverse)
+      const scale = clip.dot(corner)
+      if (scale > 0.001 && clip.w < 0) {
+        clip.multiplyScalar(2 / scale)
+        const e = mirror.projectionMatrix.elements
+        e[2] = clip.x
+        e[6] = clip.y
+        e[10] = clip.z + 1
+        e[14] = clip.w
+        mirror.projectionMatrixInverse.copy(mirror.projectionMatrix).invert()
+      }
       for (const c of this.active.values()) for (const m of c.mirrors) m.visible = false
+      street.visible = side.visible = false
       uni.mirrorPass.value = 1
       for (const mesh of this.ranges.values()) mesh.visible = false
       r.setRenderTarget(this.target)
@@ -501,6 +703,7 @@ export class World {
       r.setRenderTarget(null)
       for (const mesh of this.ranges.values()) mesh.visible = true
       uni.mirrorPass.value = 0
+      street.visible = side.visible = true
       uni.reflection.value = this.target.texture
       for (const c of this.active.values()) for (const m of c.mirrors) m.visible = true
     }

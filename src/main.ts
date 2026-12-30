@@ -2,7 +2,9 @@ import './style.css'
 import { World } from './world'
 import { Drive, clockText, forecastStep, labels, newTrip, weatherNames } from './drive'
 import { Cabin } from './cabin'
-import { lighting } from './lighting'
+import { commandPrompt } from './prompt'
+import { cameraDefaults, limits } from './freecam'
+import { lighting, lightning } from './lighting'
 import { Sound } from './audio'
 import { restore, save, presets } from './save'
 import { icon, crest, type Icon } from './icons'
@@ -11,6 +13,7 @@ import { L, mod } from './route'
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
 const pages = ['Continue Journey', 'New Journey', 'Settings', 'Graphics', 'Audio']
+const tabs = [2, 3, 4, 5]
 const metresPerChunk = L * 0.94
 const icons: Icon[] = ['continue', 'new', 'settings', 'graphics', 'audio']
 const click = (id: string, fn: () => void) => ($(id).onclick = fn)
@@ -104,6 +107,7 @@ const timeNames = Array.from({ length: 24 }, (_, i) => clockText(i))
 
 async function boot() {
   const { trip, settings: cfg } = await restore()
+  trip.auto = false
   const sound = new Sound()
   let car = new Drive(trip),
     world: World | undefined,
@@ -118,6 +122,129 @@ async function boot() {
     total = 0,
     first = true,
     manualSave = false
+  let frozen = false,
+    photo = false,
+    hud = true,
+    slot = 0
+  const overrides = new Map<string, () => void>()
+  function remember(key: string, undo: () => void) {
+    if (!overrides.has(key)) overrides.set(key, undo)
+  }
+  function setView() {
+    document.body.classList.toggle('no-hud', photo || !hud || (!!world?.fly && cfg.camera.hideHUD))
+    if (!world) return
+    world.fov = world.fly ? cfg.camera.fov : cfg.fov
+    world.resize()
+  }
+  function bookmark(index: number, restore: boolean) {
+    if (!world) return
+    const seed = car.p.seed
+    const point = cfg.bookmarks[index]
+    if (restore) {
+      if (
+        !point ||
+        point.seed !== seed ||
+        ![point.x, point.y, point.s, point.yaw, point.pitch, point.fov].every(Number.isFinite) ||
+        point.fov < 25 ||
+        point.fov > 110 ||
+        Math.abs(point.s) > Number.MAX_SAFE_INTEGER / 4
+      )
+        throw Error('No camera saved for this seed in slot ' + (index + 1))
+      const { x, y, s, yaw, pitch } = point
+      world.fly = { x, y, s, yaw, pitch }
+      cfg.camera.fov = point.fov
+      world.flight.stop()
+      setView()
+    } else {
+      const cam = world.camera
+      const pose = world.fly ?? {
+        x: cam.position.x,
+        y: cam.position.y,
+        s: world.origin - cam.position.z,
+        yaw: cam.rotation.y,
+        pitch: cam.rotation.x,
+      }
+      cfg.bookmarks[index] = { ...pose, seed, fov: cam.fov }
+    }
+    slot = index
+    persist()
+    toast('Camera ' + (index + 1) + (restore ? ' restored' : ' saved'))
+  }
+  function resetView() {
+    frozen = photo = false
+    hud = true
+    if (world) {
+      world.flight.stop()
+      world.chase = false
+      world.fly = null
+    }
+    cab?.center()
+    setView()
+  }
+  const prompt = commandPrompt((name, n) => {
+    if (!world) return
+    const p = car.p
+    switch (name) {
+      case 'weather': {
+        const { forecast, weatherTimer } = p
+        remember(name, () => Object.assign(p, { forecast, weatherTimer }))
+        p.forecast = n
+        p.weatherTimer = 156
+        break
+      }
+      case 'time': {
+        const time = p.time
+        remember(name, () => (p.time = time))
+        p.time = n
+        break
+      }
+      case 'speed': {
+        const speed = p.cruise
+        remember(name, () => (p.cruise = speed))
+        p.cruise = n
+        break
+      }
+      case 'fog': {
+        const fog = cfg.fog
+        remember(name, () => (cfg.fog = fog))
+        cfg.fog = !!n
+        break
+      }
+      case 'freeze':
+        frozen = !!n
+        break
+      case 'hud':
+        hud = !!n
+        break
+      case 'photo':
+        photo = !!n
+        break
+      case 'bookmark':
+        return bookmark(n, false)
+      case 'goto': {
+        const fov = cfg.camera.fov
+        bookmark(n, true)
+        remember(name, () => (cfg.camera.fov = fov))
+        return
+      }
+      case 'orbit':
+        if (n && !world.fly) world.toggleFly()
+        world.flight.circle(n)
+        break
+      case 'lightning':
+        lightning()
+        break
+      case 'reset':
+        for (const undo of overrides.values()) undo()
+        overrides.clear()
+        lightning(false)
+        resetView()
+        break
+    }
+    setView()
+    persist()
+    toast('/' + name + ' · OK', 1000)
+  })
   function persist() {
     if (!save(car.p, cfg) && !manualSave) {
       toast('Browser storage unavailable. This drive is temporary.')
@@ -145,7 +272,7 @@ async function boot() {
   }
   let toolsTimer = 0
   function showTools() {
-    if (mode !== 'game' || screen !== 0) return
+    if (mode !== 'game' || screen !== 0 || prompt.active) return
     $('tools').hidden = false
     $('tools').classList.add('visible')
     clearTimeout(toolsTimer)
@@ -153,6 +280,7 @@ async function boot() {
   }
   function closeLive() {
     screen = 0
+    setView()
     $('menu').hidden = $('panel').hidden = true
     $('menu').classList.remove('live')
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
@@ -161,8 +289,8 @@ async function boot() {
   }
   function home() {
     releaseLook()
-    if (world) world.fly = null
-    cab?.center()
+    prompt.close()
+    resetView()
     $('tools').hidden = true
     $('menu').classList.remove('live')
     mode = 'menu'
@@ -177,10 +305,7 @@ async function boot() {
   function applyGraphics() {
     if (!world) return
     world.configure(car.route, cfg.quality)
-    if (world.fov !== cfg.fov) {
-      world.fov = cfg.fov
-      world.resize()
-    }
+    setView()
   }
   function start() {
     sound.start()
@@ -228,8 +353,17 @@ async function boot() {
         icon('close') +
         '</button></header>' +
         '<div class="tabs">' +
-        [2, 3, 4]
-          .map((i) => '<button id="tab' + i + '" aria-pressed="' + (i === id) + '">' + pages[i] + '</button>')
+        tabs
+          .map(
+            (i) =>
+              '<button id="tab' +
+              i +
+              '" aria-pressed="' +
+              (i === id) +
+              '">' +
+              (pages[i] ?? 'Freecam') +
+              '</button>'
+          )
           .join('') +
         '</div>'
       : '<button class="back" id="back">' + icon('back') + 'Main menu</button><h2>' + pages[id] + '</h2>'
@@ -242,7 +376,8 @@ async function boot() {
         const n = value(key)
         $(key + 'Out').textContent = n + suffix
         apply(n)
-        if (live) applyGraphics()
+        if (live && id === 3) applyGraphics()
+        else if (live && key === 'fov') setView()
         if (id === 3) {
           const field = $<HTMLSelectElement>('preset')
           if (field.length === 4) field.add(new Option('Custom', '4'))
@@ -256,7 +391,6 @@ async function boot() {
         `<label class="row">World seed<input id="seed" type="number" min="0" max="4294967295" value="${crypto.getRandomValues(new Uint32Array(1))[0]}"></label>` +
         option('startTime', 'Departure', timeNames, 17) +
         option('sky', 'Weather', weatherNames, 1) +
-        check('auto', 'Automatic drive', true) +
         '<p>Starting a new journey replaces your current drive. Settings and audio levels are kept.</p>' +
         button('begin', 'Start Journey')
       click('begin', () => {
@@ -266,7 +400,7 @@ async function boot() {
           return
         }
         const next = newTrip(n, value('startTime'), value('sky'))
-        next.auto = $<HTMLInputElement>('auto').checked
+        overrides.clear()
         car = new Drive(next)
         first = true
         start()
@@ -288,7 +422,7 @@ async function boot() {
         check('cockpit', 'Show cockpit', cfg.cabin) +
         slider('fov', 'Field of view', 48, 88, cfg.fov, '°') +
         check('metrics', 'Diagnostics', cfg.debug) +
-        '<p>Drag to look around · X to center<br>W / S &nbsp; Accelerate / brake · A / D &nbsp; Steer<br>Space &nbsp; Hard brake · P &nbsp; Park / leave<br>C &nbsp; Auto drive · − / + &nbsp; Cruise speed<br>E &nbsp; Take a stop · F &nbsp; Freecam<br>V &nbsp; Wipers · H &nbsp; Headlights · G &nbsp; Fog<br>R &nbsp; Radio · N &nbsp; Next track<br>Tab &nbsp; Live settings · F3 &nbsp; Diagnostics</p><p>World seed &nbsp; ' +
+        '<p>Drag to look around · X to center<br>W / S &nbsp; Accelerate / brake · A / D &nbsp; Steer<br>Space &nbsp; Hard brake · P &nbsp; Park / leave<br>C &nbsp; Auto drive · − / + &nbsp; Cruise speed<br>E &nbsp; Take a stop · F &nbsp; Freecam · T &nbsp; Chase view<br>V &nbsp; Wipers · H &nbsp; Headlights · G &nbsp; Fog<br>R &nbsp; Radio · N &nbsp; Next track<br>Tab &nbsp; Live settings · F3 &nbsp; Diagnostics</p><p>World seed &nbsp; ' +
         p.seed +
         '</p>'
       bindSlider('fov', '°', (v) => (cfg.fov = v))
@@ -300,7 +434,6 @@ async function boot() {
         p.fog = weather.fog
         p.cloud = weather.cloud
         p.rain = weather.rain
-        p.wet = weather.wet
         cab?.reset(p.rain, false)
         p.weatherTimer = 156
       })
@@ -371,6 +504,65 @@ async function boot() {
         q.density = dens[v]
         updateGraphics()
       })
+    } else if (id === 5) {
+      const c = cfg.camera
+      const controls = [
+        ['speed', 'Speed', ' m/s'],
+        ['boost', 'Shift acceleration', '×'],
+        ['sensitivityX', 'Sensitivity X', '%'],
+        ['sensitivityY', 'Sensitivity Y', '%'],
+        ['smoothing', 'Look smoothing', ' ms'],
+        ['fov', 'Field of view', '°'],
+      ] as const
+      panel.innerHTML =
+        head +
+        controls
+          .map(([key, title, unit]) => slider(key, title, limits[key][0], limits[key][1], c[key], unit))
+          .join('') +
+        option('plane', 'Flight direction', ['Look', 'Horizon'], +c.level) +
+        check('invert', 'Invert Y', c.invert) +
+        check('hideHUD', 'Hide HUD in Freecam', c.hideHUD) +
+        option(
+          'slot',
+          'Camera point',
+          Array.from({ length: 5 }, (_, i) => {
+            const pt = cfg.bookmarks[i]
+            return i + 1 + ' · ' + (pt ? 'Seed ' + pt.seed + ' / ' + Math.round(pt.s) + ' m' : 'Empty')
+          }),
+          slot
+        ) +
+        button('store', 'Save point') +
+        button('recall', 'Restore point') +
+        button('defaults', 'Reset Freecam settings') +
+        '<p>F · Toggle Freecam / return to car<br>WASD · Fly &nbsp; Q/E · Down/up &nbsp; Shift · Boost<br>Right mouse · Look &nbsp; Wheel · Speed<br>Backquote · Commands</p>'
+      $<HTMLInputElement>('speed').step = '0.1'
+      $<HTMLInputElement>('speed').value = String(c.speed)
+      for (const [key, , unit] of controls) bindSlider(key, unit, (v) => (c[key] = v))
+      change('plane', (v) => (c.level = !!v))
+      change('invert', () => (c.invert = !c.invert))
+      change('hideHUD', () => {
+        c.hideHUD = !c.hideHUD
+        setView()
+      })
+      change('slot', (v) => (slot = v))
+      click('store', () => {
+        bookmark(slot, false)
+        openPanel(id)
+      })
+      click('recall', () => {
+        try {
+          bookmark(slot, true)
+          closeLive()
+        } catch (e) {
+          $('recall').textContent = (e as Error).message
+        }
+      })
+      click('defaults', () => {
+        cfg.camera = cameraDefaults()
+        world?.flight.stop()
+        setView()
+        openPanel(id)
+      })
     } else {
       const keys = Object.keys(cfg.levels) as (keyof typeof cfg.levels)[]
       panel.innerHTML =
@@ -414,7 +606,7 @@ async function boot() {
       }
       track = '-'
     }
-    if (live) for (const i of [2, 3, 4]) click('tab' + i, () => openPanel(i))
+    if (live) for (const i of tabs) click('tab' + i, () => openPanel(i))
     click('back', live ? closeLive : home)
     panel.scrollTop = scroll
   }
@@ -523,7 +715,19 @@ async function boot() {
       })
   }
   addEventListener('keydown', (e) => {
+    if (prompt.active) {
+      prompt.key(e)
+      return
+    }
     if (e.ctrlKey || e.altKey || e.metaKey || e.repeat) return
+    if (mode === 'game' && loaded && !screen && e.code === 'Backquote') {
+      e.preventDefault()
+      car.keys.clear()
+      releaseLook()
+      $('tools').hidden = true
+      prompt.open()
+      return
+    }
     if (mode === 'game' && (e.code === 'Tab' || (screen && e.code === 'Escape'))) {
       e.preventDefault()
       if (screen) closeLive()
@@ -560,7 +764,21 @@ async function boot() {
       radio(code === 'KeyN' ? 1 : 0)
       return
     }
+    if (code === 'KeyT' && world && !world.fly) {
+      releaseLook()
+      world.chase = !world.chase
+      setView()
+      world.chaseYaw = 0
+      world.chasePitch = 0.22
+      cab?.center()
+      toast(world.chase ? 'Chase camera · Drag to orbit · X to center' : 'Driver camera')
+      return
+    }
     if (code === 'KeyX') {
+      if (world) {
+        world.chaseYaw = 0
+        world.chasePitch = 0.22
+      }
       cab?.center()
       return
     }
@@ -569,10 +787,11 @@ async function boot() {
       toast(cfg.fog ? 'Fog on' : 'Fog off')
       return
     }
-    if (code === 'KeyF' && world) {
+    if (code === 'KeyF' && loaded && world) {
       releaseLook()
       car.keys.clear()
       world.toggleFly()
+      setView()
       cab?.center()
       toast(
         world.fly
@@ -585,6 +804,7 @@ async function boot() {
       car.keys.add(code)
       return
     }
+    advanceDrive(performance.now())
     car.input(code)
     const p = car.p
     if (code === 'KeyE' && !car.service) {
@@ -596,8 +816,12 @@ async function boot() {
     if (code === 'KeyH') toast('Headlights   •   ' + (p.lights ? 'On' : 'Off'))
     if (code === 'KeyP') toast(p.parked ? 'Parking   •   P to resume' : 'Returning to the road')
   })
-  addEventListener('keyup', (e) => car.keys.delete(e.code))
+  addEventListener('keyup', (e) => {
+    if (car.keys.has(e.code)) advanceDrive(performance.now())
+    car.keys.delete(e.code)
+  })
   addEventListener('blur', () => {
+    physicsTime = performance.now()
     car.keys.clear()
   })
   addEventListener('pagehide', persist)
@@ -606,7 +830,8 @@ async function boot() {
   }
   const glass = $('cab')
   let dragged = 0,
-    rightHeld = false
+    rightHeld = false,
+    captured: number | undefined
   // Intercept the native menu before a captured pointer reaches any HUD controls.
   addEventListener(
     'contextmenu',
@@ -618,18 +843,23 @@ async function boot() {
   glass.addEventListener(
     'wheel',
     (e) => {
-      if (!world?.fly || screen || e.ctrlKey || !e.deltaY) return
+      if (!world?.fly || screen || prompt.active || e.ctrlKey || !e.deltaY) return
       e.preventDefault()
-      world.flySpeed = Math.max(0.5, Math.min(170, world.flySpeed * Math.pow(1.3, -Math.sign(e.deltaY))))
-      toast('Freecam   ·   ' + world.flySpeed.toFixed(1) + ' m/s', 850)
+      cfg.camera.speed = Math.max(
+        0.5,
+        Math.min(170, Math.round(cfg.camera.speed * 10 * Math.pow(1.3, -Math.sign(e.deltaY))) / 10)
+      )
+      toast('Freecam   ·   ' + cfg.camera.speed.toFixed(1) + ' m/s', 850)
     },
     { passive: false }
   )
   glass.onpointerdown = (e) => {
+    if (prompt.active || screen) return
     if (e.button !== 0 && e.button !== 2) return
     rightHeld = e.button === 2
     dragged = 0
-    glass.setPointerCapture(e.pointerId)
+    captured = e.pointerId
+    glass.setPointerCapture(captured)
     if (world?.fly && e.button === 2 && glass.requestPointerLock) {
       try {
         glass.requestPointerLock()?.catch(() => {})
@@ -640,42 +870,70 @@ async function boot() {
   }
   const releaseLook = () => {
     rightHeld = false
+    if (captured !== undefined && glass.hasPointerCapture(captured)) glass.releasePointerCapture(captured)
+    captured = undefined
     if (document.pointerLockElement === glass) document.exitPointerLock()
   }
   addEventListener('blur', releaseLook)
   glass.onpointercancel = releaseLook
   document.addEventListener('pointerlockchange', () => {
-    if (document.pointerLockElement === glass && (!world?.fly || screen || !rightHeld)) releaseLook()
+    if (!document.pointerLockElement || !world?.fly || screen || prompt.active || !rightHeld) releaseLook()
   })
   addEventListener('pointerup', releaseLook)
   addEventListener('mouseup', releaseLook)
   glass.onpointerup = (e) => {
-    if (e.button !== 0 || !cab || world?.fly || dragged > 5 || !cfg.cabin) return
+    if (
+      prompt.active ||
+      screen ||
+      e.button !== 0 ||
+      !cab ||
+      world?.fly ||
+      world?.chase ||
+      dragged > 5 ||
+      !cfg.cabin
+    )
+      return
     const hit = cab.stereoAt(e.clientX, e.clientY)
     if (hit) radio(hit === 'next' ? 1 : 0)
   }
   glass.ondblclick = (e) => {
-    if (!cab?.stereoAt(e.clientX, e.clientY)) cab?.center()
+    if (world?.chase) {
+      world.chaseYaw = 0
+      world.chasePitch = 0.22
+    } else if (!cab?.stereoAt(e.clientX, e.clientY)) cab?.center()
   }
   glass.onpointermove = (e) => {
+    if (prompt.active || screen) return
     if (!glass.hasPointerCapture(e.pointerId) && document.pointerLockElement !== glass) {
       showTools()
-      glass.style.cursor = !world?.fly && cab?.stereoAt(e.clientX, e.clientY) ? 'pointer' : 'grab'
+      glass.style.cursor =
+        !world?.fly && !world?.chase && cab?.stereoAt(e.clientX, e.clientY) ? 'pointer' : 'grab'
       return
     }
     dragged += Math.abs(e.movementX) + Math.abs(e.movementY)
     if (world?.fly) {
-      world.fly.yaw -= e.movementX * 0.004
-      world.fly.pitch = Math.max(-1.55, Math.min(1.55, world.fly.pitch - e.movementY * 0.004))
+      world.flight.look(e.movementX, e.movementY, cfg.camera)
       return
     }
-    cab?.drag(e.movementX, e.movementY)
+    if (world?.chase) {
+      world.chaseYaw -= e.movementX * 0.006
+      world.chasePitch = Math.max(0.015, Math.min(1.15, world.chasePitch + e.movementY * 0.006))
+    } else cab?.drag(e.movementX, e.movementY)
   }
   status()
-  let uiTime = 0
+  // Advance to input edges too, so a press and release between two slow
+  // renders is integrated exactly once. Discard long background pauses.
+  let uiTime = 0,
+    physicsTime = 0
+  function advanceDrive(now: number) {
+    const elapsed = Math.max(0, Math.min(0.25, (now - physicsTime) / 1000))
+    physicsTime = Math.max(physicsTime, now)
+    if (loaded && mode === 'game' && !world?.fly && !frozen && !photo && !prompt.active && !car.service)
+      car.update(elapsed, cfg)
+  }
   function loop(now: number) {
     const raw = (now - last) / 1000,
-      dt = Math.min(0.09, Math.max(0, raw))
+      dt = Math.min(0.25, Math.max(0, raw))
     last = now
     const p = car.p
     refreshRadio()
@@ -687,22 +945,34 @@ async function boot() {
       if (now === uiTime) sound.update(p, 0, cfg.levels, false, cfg.mute, false)
     } else if (world && cab && world.stream(world.fly?.s ?? p.s)) {
       if (!loaded) {
+        physicsTime = now
         loaded = true
         $('loading').hidden = true
         if (first) {
-          toast('Drag to look around   ·   X   Center view   ·   Tab   Settings   ·   R   Radio', 3700)
+          toast('WASD   Drive   ·   C   Cruise   ·   T   Camera   ·   Tab   Settings', 3700)
           first = false
         }
       }
-      forecastStep(p, dt, cfg.dynamic, cfg.rate)
+      const sim = frozen || photo || prompt.active ? 0 : dt
+      if (sim && (world.fly || mode !== 'game')) forecastStep(p, sim, cfg.dynamic, cfg.rate)
+      advanceDrive(now)
       if (mode === 'game') {
-        if (world.fly) world.moveFly(car.keys, dt)
-        else car.update(dt)
+        if (world.fly) {
+          if (!screen && !prompt.active) world.flight.move(world.fly, car.keys, dt, cfg.camera)
+        }
         if (car.service) service()
       }
-      const { day, thunder } = lighting(car, world.origin, dt, cfg.fog !== false)
-      world.render(p.s, p.u, car.heading, car.bank, cab.orient(dt, cfg.cabin, car), raw)
-      cab.paint(world, car, sound, dt, day, cfg.cabin, cfg.quality.mirrors)
+      const { day, thunder } = lighting(car, world.origin, sim, cfg.fog !== false, world.fly?.s)
+      world.render(
+        p.s,
+        p.u,
+        car.heading,
+        car.bank,
+        cab.orient(prompt.active ? 0 : dt, cfg.cabin, car),
+        raw,
+        car
+      )
+      cab.paint(world, car, sound, sim, day, cfg.cabin && !world.chase, cfg.quality.mirrors)
       sound.update(p, cab.phase, cfg.levels, true, cfg.mute, thunder)
       const f = car.next,
         delta = Math.round(f.d - p.s)
@@ -739,6 +1009,10 @@ async function boot() {
             '% scale  /  ' +
             p.s.toFixed(0) +
             ' m\n' +
+            (world.fly ? 'Freecam' : p.auto ? 'Cruise' : p.parked ? 'Parked' : 'Manual') +
+            '  /  ' +
+            Math.round(p.v * 2.23694) +
+            ' mph  /  ' +
             weatherNames[p.forecast] +
             '  /  water ' +
             Math.round(p.pool * 100) +

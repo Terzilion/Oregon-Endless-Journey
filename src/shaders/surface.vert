@@ -19,7 +19,7 @@ void main(){
   #elif KIND == 0
     ao=cover;
     if(face.y<0.) face=-face;
-  #else
+  #elif KIND == 3
     face=vec3(0.,1.,0.);
   #endif
   worldPosition=modelMatrix*worldPosition;
