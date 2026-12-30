@@ -154,7 +154,7 @@ export class Sound {
       stop = Math.max(0, 1 - p.v * 0.2),
       rain = p.rain
     this.engine.forEach((v, i) =>
-      v.frequency.setTargetAtTime((37 + mph * 71 + Math.sin(p.v * 0.96) * 6) * (i + 1), t, 0.12)
+      v.frequency.setTargetAtTime((p.rpm / 30) * (i + 1), t, 0.12)
     )
     set('Engine', 0.26 + mph * 0.18)
     set('Tires', (0.12 + p.wet * 0.23) * mph)

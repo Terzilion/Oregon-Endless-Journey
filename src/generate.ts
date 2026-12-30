@@ -1,10 +1,13 @@
+import { riverBed, shoreline, crossing } from './hydrology.ts'
 import { Route, L, random, smooth, type Stop } from './route.ts'
 import { grid, width, sampleGrid, step } from './profile.ts'
 
 export type Instance = [number, number, number, number, number, number]
 
 export function distant(seed: number, id: number) {
-  return { id, ground: grid(new Route(seed), id, 16), width }
+  const r = new Route(seed),
+    ground = grid(r, id, 16)
+  return { id, ground, bed: riverBed(r, id, ground), width }
 }
 
 export function generate(seed: number, id: number, density: number) {
@@ -19,23 +22,14 @@ export function generate(seed: number, id: number, density: number) {
     poles: Instance[] = []
   const stops: Stop[] = []
   const ground = grid(route, id),
-    water: number[] = []
-  // Keep the material coordinates small without restarting the surface at every seam.
-  const point = (arr: number[], s: number, u: number, h: number) =>
-    arr.push(route.x(s) + u, h, begin - s, u, (begin % 9216) + (s - begin))
+    bed = riverBed(route, id, ground),
+    water = shoreline(route, id, bed ?? ground)
   for (let i = 0; i <= L; i += step) {
     const s = begin + i,
       f = route.near(s),
-      d = Math.abs(s - f.d),
-      y = route.y(s)
+      d = Math.abs(s - f.d)
     const ford = f.kind === 'ford'
     if (i < L && s <= f.d && s + step > f.d) stops.push(f)
-    if (i % 4 === 0) {
-      const basin = f.kind === 'rest' || ford
-      const fade = basin ? smooth((197 - d) / 37) : 0
-      const level = f.kind === 'rest' ? route.y(f.d) : y
-      for (const u of [6, 85]) point(water, s, -f.side * u, level - 75 + fade * 73.88)
-    }
     if (i === L) break
     if (s % 20 === 0)
       for (const sign of [-1, 1]) {
@@ -84,12 +78,30 @@ export function generate(seed: number, id: number, density: number) {
     const d = Math.abs(f.d - s)
     if (Math.abs(u) < 5.35 + pad || route.basin(s, u, f) > 0.012) return false
     if (u * f.side > 0) {
+      if (crossing(f, s) && Math.abs(u) < 27 + pad) return false
       if (Math.abs(u * f.side - route.branch(s, f)) < 3.5 + pad) return false
       if (f.kind !== 'ford' && Math.abs(u) < 34 + pad && d < 33 + pad) return false
       if (pad > 1 && Math.abs(u) < 17 && d < (f.kind === 'ford' ? 159 : 87)) return false
     }
     if (f.kind === 'fuel' && u < -10 + pad && u > -36 - pad && d < 94 + pad) return false
     if (pad > 1 && u < 0 && Math.abs(u - poleOffset(route, s)) < pad + 1.3) return false
+    return true
+  }
+  // Reserve trunk and boulder footprints before planting smaller species.
+  // Leave half the minimum trunk clearance on either side of chunk borders.
+  const spaces = new Map<number, number[][]>()
+  function reserve(x: number, s: number, radius: number) {
+    const i = Math.floor(x / 4),
+      j = Math.floor((s - begin) / 4)
+    if (s - begin < radius || begin + L - s < radius) return false
+    for (let u = i - 1; u <= i + 1; u++)
+      for (let v = j - 1; v <= j + 1; v++) {
+        const nearby = spaces.get(u * 64 + v)
+        if (nearby?.some(([a, b, r]) => (x - a) ** 2 + (s - b) ** 2 < (radius + r) ** 2)) return false
+      }
+    const cell = i * 64 + j
+    if (!spaces.has(cell)) spaces.set(cell, [])
+    spaces.get(cell)!.push([x, s, radius])
     return true
   }
   // Vary stand age and crown height over entire hillsides. The same candidates
@@ -119,6 +131,7 @@ export function generate(seed: number, id: number, density: number) {
           (b < 0.13 ? 3.7 + b * 47 : 11 + 24 * b + 8 * stand + moisture * 5) *
           (1 - elevation * 0.25) *
           (sign === land.wall ? 1 : 1 - 0.55 * open)
+        if (!reserve(x, s, 0.35 + h * 0.025)) continue
         const group = r < 66 ? trees : distantTrees
         group.push([x, y - 0.22, begin - s, h, c, tint])
         if (r < 90) shade(s, x, col, 2.4 + h * 0.12, 0.33)
@@ -143,6 +156,7 @@ export function generate(seed: number, id: number, density: number) {
       if (species < 0.031 + 0.1 * Math.min(1, slope) && r > 6.4) {
         if (chance < density * (0.24 + 0.9 * clump)) {
           const h = 0.19 + size ** 2 * (1.1 + Math.min(0.9, slope))
+          if (slope > 1.45 || !reserve(x, s, h * 0.55)) continue
           rocks.push([x, y, begin - s, h, tint, chance])
           shade(s, x, col, h + 1.2, 0.23)
         }
@@ -159,6 +173,7 @@ export function generate(seed: number, id: number, density: number) {
           : 0.23 + size * 0.58
       // 0/1 are the two grass atlas cells, 2 is salal, 3 uses a separate mesh.
       const kind = fern ? 3 : bush ? 2 : wet + species * 0.5 < 0.59 ? 1 : 0
+      if (bush && !reserve(x, s, h * 0.31)) continue
       brush.push([x, y - 0.032, begin - s, h * (0.74 + 0.34 * verge), kind, tint])
       if (bush || fern) shade(s, x, col, 1.2 + h * 0.68, bush ? 0.15 : 0.065)
     }
@@ -166,7 +181,8 @@ export function generate(seed: number, id: number, density: number) {
   return {
     id,
     ground,
-    water: new Float32Array(water),
+    water,
+    bed,
     width,
     cover,
     trees: trees.concat(distantTrees),

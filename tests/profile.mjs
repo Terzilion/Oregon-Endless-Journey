@@ -84,6 +84,7 @@ test('Moving car crosses rebase boundaries through a full wet and dry cycle', as
   trip.s = 9190
   trip.wet = 0
   const car = new Drive(trip)
+  car.input('KeyC')
   let id = NaN,
     g
   for (const [forecast, seconds, expected] of [

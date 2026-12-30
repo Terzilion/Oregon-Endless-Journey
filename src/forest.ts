@@ -70,7 +70,8 @@ const tufts = geometry(
   [0, 1, 2, 1, 2, 3, 4, 5, 6, 5, 6, 7]
 )
 const foliageVertex = `
-  uniform float clock, mirrorPass;
+  uniform float clock, mirrorPass, phaseZ, rain, cloud;
+  uniform vec3 sunlight;
   varying vec2 st;
   varying vec3 wp;
   varying vec3 leafLight;
@@ -84,7 +85,8 @@ const foliageVertex = `
     float tint=instanceColor.g;
     float lift=max(instanceColor.b,0.)*(1.-smoothstep(46.,75.,d))*(1.-abs(mirrorPass));
     float exposure=.72+.47*tint;
-    float sway=sin(clock*1.35+base.x*.23+tint*8.);
+    float gust=sin(base.x*.065+(phaseZ-base.z)*.06135923+clock*.61);
+    float sway=sin(clock*1.35+base.x*.23+tint*8.)*(.54+.33*gust+rain*.88);
     cutoff=.29;
     close=0.;
     st=uv;
@@ -125,6 +127,10 @@ const foliageVertex = `
       #endif
       wp=(modelMatrix*instanceMatrix*vec4(pos,1.)).xyz;
     #endif
+    // Dry tips, blue-green mature boughs and transmitted afternoon sun.
+    vec3 season=mix(vec3(.82,.93,.97),vec3(1.17,1.06,.81),smoothstep(.21,.89,tint));
+    float againstSun=max(0.,dot(normalize(-v),sunlight));
+    leafLight*=season*(1.+.27*againstSun*againstSun*(1.-cloud)*uv.y);
     gl_Position=projectionMatrix*viewMatrix*vec4(wp,1.);
   }
 `
@@ -172,13 +178,20 @@ const fronds = foliage('FERN', texture(fernURL))
 
 // Short extra rings flare into buttresses at the foot of the trunk.
 const stem = new T.LatheGeometry(
-  [[1.55, -0.04], [1.44, 0.012], [1.08, 0.044], [0.91, 0.16], [0.28, 1]]
-    .map(([r, y]) => new T.Vector2(r, y)), 10
+  [
+    [1.55, -0.04],
+    [1.44, 0.012],
+    [1.08, 0.044],
+    [0.91, 0.16],
+    [0.28, 1],
+  ].map(([r, y]) => new T.Vector2(r, y)),
+  10
 )
 const trunk = stem.attributes.position
 for (let i = 0; i < trunk.count; i++) {
-  const x = trunk.getX(i), z = trunk.getZ(i)
-  const flare = 1 + 0.21 * Math.cos(5 * Math.atan2(x,z)) * Math.max(0, 1 - trunk.getY(i) * 14)
+  const x = trunk.getX(i),
+    z = trunk.getZ(i)
+  const flare = 1 + 0.21 * Math.cos(5 * Math.atan2(x, z)) * Math.max(0, 1 - trunk.getY(i) * 14)
   trunk.setXYZ(i, x * flare, trunk.getY(i), z * flare)
 }
 stem.computeVertexNormals()

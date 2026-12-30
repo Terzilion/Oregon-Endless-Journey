@@ -71,8 +71,8 @@ export class Cabin {
   }
   orient(dt: number, visible: boolean, drive: Drive) {
     const e = this.eye.rotation
-    const look = approach(-e.y, this.yaw + (visible ? 0.062 : 0), 17, dt)
-    e.set(approach(e.x, this.pitch - (visible ? 0.163 : 0.077), 17, dt), -look, 0, 'YXZ')
+    const look = approach(-e.y, this.yaw + (visible ? 0.04 : 0), 17, dt)
+    e.set(approach(e.x, this.pitch - (visible ? 0.132 : 0.077), 17, dt), -look, 0, 'YXZ')
     // Lean into the space between the seats when checking over the shoulder.
     const lean = visible ? T.MathUtils.smoothstep(Math.abs(look), 1.25, 2.85) : 0
     const speed = drive.p.v
@@ -124,10 +124,13 @@ export class Cabin {
     this.glow.intensity = 0.003 + (1 - day) * 0.009
     beads.opacity = Math.min(0.92, p.rain * 1.25 + p.wet * 0.2)
     cup.visible = !!p.cup
-    wheel.rotation.z = approach(
-      wheel.rotation.z,
-      -drive.steer * 0.91 + drive.bank * 6 - (drive.heading - drive.route.slope(p.s)) * 0.54,
-      7,
+    wheel.rotation.z = approach(wheel.rotation.z, -drive.wheelAngle * 10.4, 7, dt)
+    const [brake, gas] = this.interior.pedals
+    brake.rotation.x = approach(brake.rotation.x, drive.braking ? 0.17 : 0, 16, dt)
+    gas.rotation.x = approach(
+      gas.rotation.x,
+      drive.keys.has('KeyW') || drive.keys.has('ArrowUp') ? 0.21 : 0,
+      14,
       dt
     )
     this.instruments.update(drive, sound)

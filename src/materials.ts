@@ -79,6 +79,8 @@ function surface(kind: number, names: string[]) {
   }
   return new T.ShaderMaterial({
     side: T.DoubleSide,
+    transparent: kind === 3,
+    depthWrite: kind !== 3,
     defines: { KIND: kind },
     lights: true,
     uniforms: { ...T.UniformsUtils.clone(T.UniformsLib.lights), ...uni, ...maps },

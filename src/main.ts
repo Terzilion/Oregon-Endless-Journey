@@ -107,6 +107,7 @@ const timeNames = Array.from({ length: 24 }, (_, i) => clockText(i))
 
 async function boot() {
   const { trip, settings: cfg } = await restore()
+  trip.auto = false
   const sound = new Sound()
   let car = new Drive(trip),
     world: World | undefined,
@@ -174,6 +175,7 @@ async function boot() {
     hud = true
     if (world) {
       world.flight.stop()
+      world.chase = false
       world.fly = null
     }
     cab?.center()
@@ -389,7 +391,6 @@ async function boot() {
         `<label class="row">World seed<input id="seed" type="number" min="0" max="4294967295" value="${crypto.getRandomValues(new Uint32Array(1))[0]}"></label>` +
         option('startTime', 'Departure', timeNames, 17) +
         option('sky', 'Weather', weatherNames, 1) +
-        check('auto', 'Automatic drive', true) +
         '<p>Starting a new journey replaces your current drive. Settings and audio levels are kept.</p>' +
         button('begin', 'Start Journey')
       click('begin', () => {
@@ -399,7 +400,6 @@ async function boot() {
           return
         }
         const next = newTrip(n, value('startTime'), value('sky'))
-        next.auto = $<HTMLInputElement>('auto').checked
         overrides.clear()
         car = new Drive(next)
         first = true
@@ -422,7 +422,7 @@ async function boot() {
         check('cockpit', 'Show cockpit', cfg.cabin) +
         slider('fov', 'Field of view', 48, 88, cfg.fov, '°') +
         check('metrics', 'Diagnostics', cfg.debug) +
-        '<p>Drag to look around · X to center<br>W / S &nbsp; Accelerate / brake · A / D &nbsp; Steer<br>Space &nbsp; Hard brake · P &nbsp; Park / leave<br>C &nbsp; Auto drive · − / + &nbsp; Cruise speed<br>E &nbsp; Take a stop · F &nbsp; Freecam<br>V &nbsp; Wipers · H &nbsp; Headlights · G &nbsp; Fog<br>R &nbsp; Radio · N &nbsp; Next track<br>Tab &nbsp; Live settings · F3 &nbsp; Diagnostics</p><p>World seed &nbsp; ' +
+        '<p>Drag to look around · X to center<br>W / S &nbsp; Accelerate / brake · A / D &nbsp; Steer<br>Space &nbsp; Hard brake · P &nbsp; Park / leave<br>C &nbsp; Auto drive · − / + &nbsp; Cruise speed<br>E &nbsp; Take a stop · F &nbsp; Freecam · T &nbsp; Chase view<br>V &nbsp; Wipers · H &nbsp; Headlights · G &nbsp; Fog<br>R &nbsp; Radio · N &nbsp; Next track<br>Tab &nbsp; Live settings · F3 &nbsp; Diagnostics</p><p>World seed &nbsp; ' +
         p.seed +
         '</p>'
       bindSlider('fov', '°', (v) => (cfg.fov = v))
@@ -764,7 +764,21 @@ async function boot() {
       radio(code === 'KeyN' ? 1 : 0)
       return
     }
+    if (code === 'KeyT' && world && !world.fly) {
+      releaseLook()
+      world.chase = !world.chase
+      setView()
+      world.chaseYaw = 0
+      world.chasePitch = 0.22
+      cab?.center()
+      toast(world.chase ? 'Chase camera · Drag to orbit · X to center' : 'Driver camera')
+      return
+    }
     if (code === 'KeyX') {
+      if (world) {
+        world.chaseYaw = 0
+        world.chasePitch = 0.22
+      }
       cab?.center()
       return
     }
@@ -790,6 +804,7 @@ async function boot() {
       car.keys.add(code)
       return
     }
+    advanceDrive(performance.now())
     car.input(code)
     const p = car.p
     if (code === 'KeyE' && !car.service) {
@@ -801,8 +816,12 @@ async function boot() {
     if (code === 'KeyH') toast('Headlights   •   ' + (p.lights ? 'On' : 'Off'))
     if (code === 'KeyP') toast(p.parked ? 'Parking   •   P to resume' : 'Returning to the road')
   })
-  addEventListener('keyup', (e) => car.keys.delete(e.code))
+  addEventListener('keyup', (e) => {
+    if (car.keys.has(e.code)) advanceDrive(performance.now())
+    car.keys.delete(e.code)
+  })
   addEventListener('blur', () => {
+    physicsTime = performance.now()
     car.keys.clear()
   })
   addEventListener('pagehide', persist)
@@ -863,18 +882,32 @@ async function boot() {
   addEventListener('pointerup', releaseLook)
   addEventListener('mouseup', releaseLook)
   glass.onpointerup = (e) => {
-    if (prompt.active || screen || e.button !== 0 || !cab || world?.fly || dragged > 5 || !cfg.cabin) return
+    if (
+      prompt.active ||
+      screen ||
+      e.button !== 0 ||
+      !cab ||
+      world?.fly ||
+      world?.chase ||
+      dragged > 5 ||
+      !cfg.cabin
+    )
+      return
     const hit = cab.stereoAt(e.clientX, e.clientY)
     if (hit) radio(hit === 'next' ? 1 : 0)
   }
   glass.ondblclick = (e) => {
-    if (!cab?.stereoAt(e.clientX, e.clientY)) cab?.center()
+    if (world?.chase) {
+      world.chaseYaw = 0
+      world.chasePitch = 0.22
+    } else if (!cab?.stereoAt(e.clientX, e.clientY)) cab?.center()
   }
   glass.onpointermove = (e) => {
     if (prompt.active || screen) return
     if (!glass.hasPointerCapture(e.pointerId) && document.pointerLockElement !== glass) {
       showTools()
-      glass.style.cursor = !world?.fly && cab?.stereoAt(e.clientX, e.clientY) ? 'pointer' : 'grab'
+      glass.style.cursor =
+        !world?.fly && !world?.chase && cab?.stereoAt(e.clientX, e.clientY) ? 'pointer' : 'grab'
       return
     }
     dragged += Math.abs(e.movementX) + Math.abs(e.movementY)
@@ -882,13 +915,25 @@ async function boot() {
       world.flight.look(e.movementX, e.movementY, cfg.camera)
       return
     }
-    cab?.drag(e.movementX, e.movementY)
+    if (world?.chase) {
+      world.chaseYaw -= e.movementX * 0.006
+      world.chasePitch = Math.max(0.015, Math.min(1.15, world.chasePitch + e.movementY * 0.006))
+    } else cab?.drag(e.movementX, e.movementY)
   }
   status()
-  let uiTime = 0
+  // Advance to input edges too, so a press and release between two slow
+  // renders is integrated exactly once. Discard long background pauses.
+  let uiTime = 0,
+    physicsTime = 0
+  function advanceDrive(now: number) {
+    const elapsed = Math.max(0, Math.min(0.25, (now - physicsTime) / 1000))
+    physicsTime = Math.max(physicsTime, now)
+    if (loaded && mode === 'game' && !world?.fly && !frozen && !photo && !prompt.active && !car.service)
+      car.update(elapsed, cfg)
+  }
   function loop(now: number) {
     const raw = (now - last) / 1000,
-      dt = Math.min(0.09, Math.max(0, raw))
+      dt = Math.min(0.25, Math.max(0, raw))
     last = now
     const p = car.p
     refreshRadio()
@@ -900,24 +945,34 @@ async function boot() {
       if (now === uiTime) sound.update(p, 0, cfg.levels, false, cfg.mute, false)
     } else if (world && cab && world.stream(world.fly?.s ?? p.s)) {
       if (!loaded) {
+        physicsTime = now
         loaded = true
         $('loading').hidden = true
         if (first) {
-          toast('Drag to look around   ·   X   Center view   ·   Tab   Settings   ·   R   Radio', 3700)
+          toast('WASD   Drive   ·   C   Cruise   ·   T   Camera   ·   Tab   Settings', 3700)
           first = false
         }
       }
       const sim = frozen || photo || prompt.active ? 0 : dt
-      if (sim) forecastStep(p, sim, cfg.dynamic, cfg.rate)
+      if (sim && (world.fly || mode !== 'game')) forecastStep(p, sim, cfg.dynamic, cfg.rate)
+      advanceDrive(now)
       if (mode === 'game') {
         if (world.fly) {
           if (!screen && !prompt.active) world.flight.move(world.fly, car.keys, dt, cfg.camera)
-        } else if (sim) car.update(sim)
+        }
         if (car.service) service()
       }
       const { day, thunder } = lighting(car, world.origin, sim, cfg.fog !== false, world.fly?.s)
-      world.render(p.s, p.u, car.heading, car.bank, cab.orient(prompt.active ? 0 : dt, cfg.cabin, car), raw)
-      cab.paint(world, car, sound, sim, day, cfg.cabin, cfg.quality.mirrors)
+      world.render(
+        p.s,
+        p.u,
+        car.heading,
+        car.bank,
+        cab.orient(prompt.active ? 0 : dt, cfg.cabin, car),
+        raw,
+        car
+      )
+      cab.paint(world, car, sound, sim, day, cfg.cabin && !world.chase, cfg.quality.mirrors)
       sound.update(p, cab.phase, cfg.levels, true, cfg.mute, thunder)
       const f = car.next,
         delta = Math.round(f.d - p.s)
@@ -954,6 +1009,10 @@ async function boot() {
             '% scale  /  ' +
             p.s.toFixed(0) +
             ' m\n' +
+            (world.fly ? 'Freecam' : p.auto ? 'Cruise' : p.parked ? 'Parked' : 'Manual') +
+            '  /  ' +
+            Math.round(p.v * 2.23694) +
+            ' mph  /  ' +
             weatherNames[p.forecast] +
             '  /  water ' +
             Math.round(p.pool * 100) +

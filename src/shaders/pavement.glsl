@@ -48,6 +48,18 @@ vec3 reflectedLight(vec3 deviation,float d,float lake,float rough){
   }
   return ref;
 }
+// Raindrop impact rings are fixed to the pavement and advance only in time.
+vec2 rings(vec2 q,float d){
+  if(rain<.03||d>23.||detail<1.5)return vec2(0.);
+  vec2 cells=q*5.;
+  vec3 seed=texture2D(noiseMap,(floor(cells)+.5)/512.).rgb;
+  vec2 delta=fract(cells)-.3-seed.xy*.4;
+  float cycle=fract(clock*1.82+seed.z*3.);
+  float r=length(delta);
+  float front=r-cycle*.32;
+  float wave=sin(front*73.)*exp(-abs(front)*24.)*(1.-cycle);
+  return delta/max(.015,r)*wave*rain*(1.-smoothstep(8.,23.,d));
+}
 void main(){
   float x=abs(uv0.x);
   vec3 v=wp-cameraPosition;
@@ -59,15 +71,23 @@ void main(){
   float beam=lamp(wp)*(1.-.91*daylight*daylight);
   float shadow=d<58. ? (1.-getShadowMask())*(1.-smoothstep(29.,56.,d)):0.;
   vec3 rgb;
+  float alpha=1.;
   #if KIND == 3
     float chop=fbm(q*vec2(.78,5.)+clock*vec2(.33,-.38));
     vec2 wind=texture2D(noiseMap,(q*vec2(4.,17.)-clock*.65)/512.).rg-.5;
     vec2 ripples=wind*vec2(.016,.061)+(chop-.5)*vec2(.01,.075);
-    vec3 reflectionColor=reflectedLight(vec3(ripples.x,ripples.y,0.),d,1.,0.);
+    ripples+=rings(q,d)*.036;
+    vec3 surfaceN=normalize(vec3(ripples.x,1.,ripples.y));
+    vec3 reflectionColor=reflectedLight(reflect(eye,surfaceN)-reflect(eye,vec3(0.,1.,0.)),d,1.,0.);
     reflectionColor=sRGBTransferOETF(vec4(reflectionColor,1.)).rgb;
-    float fresnel=pow(1.-abs(eye.y),4.);
-    rgb=mix(vec3(.088,.151,.142)*daylight,reflectionColor,.24+.63*fresnel);
-    rgb+=daylight*(chop-.5)*.084;
+    float cosine=abs(dot(eye,surfaceN));
+    float fresnel=.021+.979*pow(1.-cosine,5.);
+    // uv0.x is the depth interpolated from the same clipped bed triangle.
+    float absorption=1.-exp(-1.65*x/max(.22,cosine));
+    alpha=mix(absorption,1.,fresnel)*smoothstep(0.,.045,x);
+    vec3 scatter=mix(vec3(.24,.278,.215),vec3(.078,.158,.154),absorption)*daylight;
+    rgb=mix(scatter,reflectionColor,min(1.,fresnel/max(.001,alpha)));
+    rgb+=daylight*(chop-.5)*.054;
   #else
     // Two independently offset samples break up long repeating asphalt cracks.
     // Tile lengths divide the 9216 m route coordinate period exactly.
@@ -129,7 +149,7 @@ void main(){
     #endif
     vec2 drops=texture2D(noiseMap,(q*vec2(6.,22.)+clock*vec2(.6,3.8))/512.).gb-.5;
     vec2 warp=bumps*vec2(.085,.20)*rough+(.45-stain)*vec2(.005,.015);
-    warp+=drops*rain*vec2(.005,.016)*water;
+    warp+=(drops*rain*vec2(.005,.016)+.023*rings(q,d))*water;
     vec3 filmNormal=normalize(geo+T*warp.x+B*warp.y);
     vec3 ref=reflectedLight(reflect(eye,filmNormal)-reflect(eye,geo),d,0.,rough);
     float grazing=1.-clamp(abs(dot(eye,geo)),0.,1.);
@@ -142,5 +162,5 @@ void main(){
     lit+=vec3(1.,.82,.57)*beam*(.35+aggregate)*(.012+.02*filmDepth+.09*glint*water);
     rgb=film(mix(lit,ref,clamp(weight,0.,1.)));
   #endif
-  gl_FragColor=vec4(mix(rgb,fogColor(v),air),1.);
+  gl_FragColor=vec4(mix(rgb,fogColor(v),air),alpha);
 }

@@ -1,3 +1,5 @@
+import type { Drive } from './drive'
+import { Wagon } from './vehicle'
 import { Flight, type Pose } from './freecam'
 import * as T from 'three'
 import WorkerURL from './worker?worker&inline'
@@ -92,17 +94,97 @@ export class Batch {
     this.mesh.setMatrixAt(this.mesh.count++, temp.matrix)
   }
 }
-function strip(points: Float32Array, width: number, material: T.Material | T.Material[], parent: T.Object3D) {
+const concrete = new T.MeshStandardMaterial({
+  color: 0x9a9285,
+  roughness: 0.92,
+  normalMap: tile('gravel-n'),
+  normalScale: new T.Vector2(0.11, 0.11),
+})
+const bridgeSteel = new T.MeshStandardMaterial({
+  color: 0x959893,
+  roughness: 0.48,
+  metalness: 0.59,
+  roughnessMap: tile('zinc-p'),
+})
+const pier = new T.CylinderGeometry(0.42, 0.52, 1, 14)
+function bridge(chunk: Chunk, route: Route, start: number) {
+  // Up to 25 two-metre bays including ramps. Each has five concrete
+  // members, at most one crosshead and six rail members.
+  const bays = Math.ceil(50 / step)
+  const slab = new Batch(chunk, concrete, 6 * bays)
+  const columns = new Batch(chunk, concrete, 12, pier)
+  const rails = new Batch(chunk, bridgeSteel, 6 * bays)
+  for (let i = 0; i < L; i += step) {
+    const s = start + i,
+      f = route.near(s)
+    if (f.kind !== 'ford' || Math.abs(s + 1 - f.d) >= 25) continue
+    const u = f.side * 16
+    const point = (ds: number, offset: number, y: number) =>
+      new T.Vector3(route.x(s + ds) + u + offset, route.y(s + ds) + y, -i - ds)
+    // The deck sections are sheared in X like the road grid. Do not rotate
+    // them about their centres, which opens wedges on the outside of curves.
+    const span = (batch: Batch, offset: number, y: number, w: number, h: number) => {
+      const a = point(0, offset, y),
+        b = point(step, offset, y)
+      const m = new T.Matrix4().makeBasis(new T.Vector3(w, 0, 0), new T.Vector3(0, h, 0), a.clone().sub(b))
+      m.setPosition(a.lerp(b, 0.5))
+      batch.mesh.setMatrixAt(batch.mesh.count++, m)
+    }
+    span(slab, 0, 1.15, 4.9, 0.288)
+    for (const dir of [-1, 1]) {
+      span(slab, dir * 1.52, 0.81, 0.38, 0.43)
+      span(slab, dir * 2.39, 1.36, 0.18, 0.27)
+      span(rails, dir * 2.39, 2.13, 0.098, 0.104)
+      span(rails, dir * 2.39, 1.83, 0.07, 0.092)
+      const post = point(0, dir * 2.39, 1.8)
+      rails.put(post.x, post.y, post.z, 0.095, 0.72, 0.095)
+      if (s % 12 === 0) {
+        const c = point(0, dir * 1.5, -1.11)
+        columns.put(c.x, c.y, c.z, 1, 3.35, 1)
+      }
+    }
+    if (s % 12 === 0) {
+      const cross = point(0, 0, 0.39)
+      slab.put(cross.x, cross.y, cross.z, 4.32, 0.44, 1.15)
+    }
+  }
+  slab.mesh.castShadow = columns.mesh.castShadow = rails.mesh.castShadow = true
+}
+
+function strip(
+  points: Float32Array,
+  width: number,
+  material: T.Material | T.Material[],
+  parent: T.Object3D,
+  deck?: Float32Array
+) {
   const g = new T.BufferGeometry(),
-    buf = new T.InterleavedBuffer(points, 5),
-    indices = []
+    buf = new T.InterleavedBuffer(points, 5)
   g.setAttribute('position', new T.InterleavedBufferAttribute(buf, 3, 0))
   g.setAttribute('uv', new T.InterleavedBufferAttribute(buf, 2, 3))
-  for (const [index, faces] of triangles(points, width, Array.isArray(material)).entries()) {
-    if (faces.length && Array.isArray(material)) g.addGroup(indices.length, faces.length, index)
-    for (const vertex of faces) indices.push(vertex)
+  if (width) {
+    const groups = triangles(points, width, Array.isArray(material))
+    if (deck) {
+      const elevated: number[] = [],
+        atGrade: number[] = []
+      const faces = groups[2]
+      for (let j = 0; j < faces.length; j += 3) {
+        const tri = faces.slice(j, j + 3)
+        if (tri.some((i) => points[i * 5 + 1] !== deck[i * 5 + 1])) {
+          groups[0].push(...tri)
+          for (const i of tri) elevated.push(...deck.subarray(i * 5, i * 5 + 5))
+        } else atGrade.push(...tri)
+      }
+      groups[2] = atGrade
+      if (elevated.length) strip(new Float32Array(elevated), 0, side, parent)
+    }
+    const indices: number[] = []
+    for (const [index, faces] of groups.entries()) {
+      if (faces.length && Array.isArray(material)) g.addGroup(indices.length, faces.length, index)
+      for (const vertex of faces) indices.push(vertex)
+    }
+    g.setIndex(indices)
   }
-  g.setIndex(indices)
   if (material !== water) g.computeVertexNormals()
   const mesh = new T.Mesh(g, material)
   parent.add(mesh)
@@ -122,9 +204,16 @@ export class Chunk extends T.Group {
     this.idNum = data.id
     this.add(this.mid, this.near)
     this.grid = data.ground
-    const terrain = strip(data.ground, data.width, [ground, street, side], this)
+    const terrain = strip(
+      data.bed ?? data.ground,
+      data.width,
+      [ground, street, side],
+      this,
+      data.bed ? data.ground : undefined
+    )
     terrain.geometry.setAttribute('cover', new T.BufferAttribute(data.cover, 1))
-    this.mirrors.push(strip(data.water, 2, water, this))
+    if (data.water.length) this.mirrors.push(strip(data.water, 0, water, this))
+    if (data.bed) bridge(this, route, data.id * L)
     plantForest(this, data, route)
     for (let i = 0; i < stones.length; i++) {
       const list = data.rocks.filter((v) => Math.floor(v[4] * stones.length) === i)
@@ -211,7 +300,11 @@ export class Chunk extends T.Group {
     if (data.id % 2 === 0 && Math.abs(route.near(start + 62).d - start - 62) > 175)
       roadSign(this, route, start + 62)
     this.traverse((m) => {
-      if (m instanceof T.InstancedMesh) m.computeBoundingSphere()
+      if (m instanceof T.InstancedMesh) {
+        if (m.count > m.instanceMatrix.count)
+          throw new RangeError('Instance buffer overflow in chunk ' + data.id)
+        m.computeBoundingSphere()
+      }
     })
     return this
   }
@@ -304,7 +397,9 @@ export class World {
     const w = innerWidth,
       h = innerHeight
     this.camera.aspect = w / h
-    this.camera.fov = this.fly ? this.fov : clamp(this.fov * Math.max(1, 1.58 / this.camera.aspect), 48, 96)
+    this.camera.fov = this.fly
+      ? this.fov
+      : clamp(this.fov * (this.chase ? 0.76 : 1) * Math.max(1, 1.58 / this.camera.aspect), 48, 96)
     this.camera.updateProjectionMatrix()
     this.renderer.setPixelRatio(Math.min(1.5, devicePixelRatio) * this.q.scale * this.factor)
     this.renderer.setSize(w, h)
@@ -365,6 +460,11 @@ export class World {
   }
   fly: Pose | null = null
   flight = new Flight()
+  chase = false
+  chaseYaw = 0
+  chasePitch = 0.22
+  private wagon?: Wagon
+  private aim = new T.Vector3()
   toggleFly() {
     this.flight.stop()
     const { position: p, rotation: r } = this.camera
@@ -401,7 +501,7 @@ export class World {
       const data = this.ridges.shift()!
       this.distantPending.delete(data.id)
       if (data.id > last && data.id <= last + 6) {
-        const mesh = strip(data.ground, data.width, ground, this.scene)
+        const mesh = strip(data.bed ?? data.ground, data.width, ground, this.scene)
         mesh.geometry.setAttribute(
           'cover',
           new T.BufferAttribute(new Float32Array(data.ground.length / 5).fill(1), 1)
@@ -463,7 +563,19 @@ export class World {
     const grid = this.active.get(id)?.grid
     return grid ? sampleGrid(grid, Math.floor(along), along % 1, u) : contact(this.route, s, u)
   }
-  render(s: number, u: number, slope: number, tilt: number, eye: T.PerspectiveCamera, dt: number) {
+  private heightAt(s: number, x: number) {
+    const center = this.surface(s, 0)
+    return this.surface(s, x - center.x).y
+  }
+  render(
+    s: number,
+    u: number,
+    slope: number,
+    tilt: number,
+    eye: T.PerspectiveCamera,
+    dt: number,
+    drive?: Drive
+  ) {
     const { camera: cam, renderer: r, scene, route, mirror } = this
     const focus = this.fly?.s ?? s
     const base = this.surface(focus, this.fly ? 0 : u)
@@ -473,33 +585,55 @@ export class World {
       (this.surface(focus + 2, this.fly ? 0 : u + 2 * du).y -
         this.surface(focus - 2, this.fly ? 0 : u - 2 * du).y) /
       4
-    cam.position.set(base.x, y + 1.415 + Math.sin(s * 1.82) * 0.004, this.origin - s)
-    cam.rotation.set(Math.atan(grade / Math.hypot(1, slope)), -Math.atan(slope), tilt, 'YXZ')
-    cam.translateX(eye.position.x).translateY(eye.position.y).translateZ(eye.position.z)
+    const exterior = this.chase || !!this.fly
+    const car = this.fly && Math.abs(focus - s) < 110 ? this.surface(s, u) : base
+    const yaw = -Math.atan(slope)
+    if (this.wagon) this.wagon.visible = false
+    if (
+      exterior &&
+      drive &&
+      Math.abs(focus - s) < 110 &&
+      (!this.fly || Math.hypot(this.fly.x - car.x, this.fly.y - car.y - 0.8, focus - s) > 1.65)
+    ) {
+      if (!this.wagon) {
+        this.wagon = new Wagon()
+        scene.add(this.wagon)
+      }
+      this.wagon.visible = true
+      this.wagon.update(drive, this.origin, [car.x, car.y, this.origin - s], (at, x) => this.heightAt(at, x))
+    }
+    cam.position.set(base.x, y + 1.258 + (drive?.heave ?? 0), this.origin - s)
+    cam.rotation.set(Math.atan(grade / Math.hypot(1, slope)) + (drive?.pitch ?? 0), yaw, tilt, 'YXZ')
+    cam.translateX(-0.36).translateX(eye.position.x).translateY(eye.position.y).translateZ(eye.position.z)
     cam.quaternion.multiply(eye.quaternion)
     if (this.fly) {
       const f = this.fly
       cam.position.set(f.x, f.y, this.origin - f.s)
       cam.rotation.set(f.pitch, f.yaw, 0, 'YXZ')
+    } else if (this.chase) {
+      const angle = yaw + this.chaseYaw
+      const range = 6.9 * Math.cos(this.chasePitch)
+      const x = base.x + range * Math.sin(angle),
+        z = range * Math.cos(angle)
+      const height = Math.max(
+        this.heightAt(s - z, x) + 0.63,
+        y + 1.12 + 6.9 * Math.sin(this.chasePitch) - grade * z
+      )
+      cam.position.set(x, height, this.origin - s + z)
+      cam.lookAt(
+        this.aim.set(base.x - Math.sin(angle) * 0.8, y + 1.07, this.origin - s - Math.cos(angle) * 0.8)
+      )
     }
     cam.updateMatrixWorld()
     dome.position.copy(cam.position)
     uni.head.value.copy(cam.position)
-    if (this.fly) {
-      // The headlights stay at the vehicle even when the eye leaves it.
-      if (Math.abs(focus - s) > 100) {
-        uni.lightOn.value = 0
-        uni.lamps.value.copy(cam.position)
-      } else {
-        const car = this.surface(s, u)
-        uni.lamps.value.set(car.x, car.y + 1.415, this.origin - s)
-      }
-    } else uni.lamps.value.copy(cam.position)
+    if (Math.abs(focus - s) > 100) uni.lightOn.value = 0
+    uni.lamps.value.set(car.x, car.y + 0.71, this.origin - s)
     uni.ahead.value.set(slope, this.fly ? (route.y(s + 2) - route.y(s - 2)) / 4 : grade, -1).normalize()
     this.fog.color.setRGB(uni.mist.value.x, uni.mist.value.y, uni.mist.value.z, T.SRGBColorSpace)
     this.fog.density = uni.haze.value * 0.84
-    this.scene.environmentIntensity = 0.22 * uni.daylight.value ** 2
-    this.amb.intensity = uni.daylight.value ** 2 * 1.69 + 0.045
+    this.scene.environmentIntensity = 0.028 + 0.192 * uni.daylight.value ** 2
+    this.amb.intensity = uni.daylight.value ** 2 * 1.63 + 0.105
     this.sun.intensity = (1 - 0.81 * uni.cloud.value) * uni.daylight.value * 2.15
     this.sun.target.position.copy(cam.position).addScaledVector(uni.ahead.value, 21)
     this.sun.position.copy(this.sun.target.position).addScaledVector(uni.sunlight.value, 88)
@@ -520,10 +654,23 @@ export class World {
       const cross = this.surface(focus, offset + 0.5).y - this.surface(focus, offset - 0.5).y
       const longitudinal = (this.surface(focus + 3, offset).y - this.surface(focus - 3, offset).y) / 6
       const n = this.normal.set(-cross, 1, longitudinal - cross * route.slope(focus)).normalize()
-      const plane = this.plane.setFromNormalAndCoplanarPoint(
-        n,
-        this.direction.set(here.x, here.y, this.origin - focus)
-      )
+      // Share a single planar pass. From the bank, fit it to the lake or
+      // creek instead of projecting a sloping section of highway onto water.
+      const f = route.near(focus)
+      const river = f.kind === 'ford'
+      const eyeSide = lateral * f.side
+      const waterView =
+        this.fly &&
+        Math.abs(focus - f.d) < 183 &&
+        ((eyeSide < -5.3 && (river || f.kind === 'rest')) ||
+          (river && eyeSide > 5.3 && Math.abs(focus - f.d) < 25 && cam.position.y < route.y(focus) + 1.2))
+      const anchor = this.direction.set(here.x, here.y, this.origin - focus)
+      if (waterView) {
+        const level = route.y(river ? focus : f.d) - 1.12
+        n.set(0, 1, river ? (route.y(focus + 1) - route.y(focus - 1)) / 2 : 0).normalize()
+        anchor.y = level
+      }
+      const plane = this.plane.setFromNormalAndCoplanarPoint(n, anchor)
       uni.refPlane.value.set(n.x, n.y, n.z, plane.constant)
       mirror.copy(cam)
       mirror.position.addScaledVector(n, -2 * plane.distanceToPoint(cam.position))

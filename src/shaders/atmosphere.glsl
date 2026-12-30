@@ -29,7 +29,10 @@ float lamp(vec3 p){
   float x=abs(v.x*ahead.z-v.z*ahead.x);
   float width=1.6+max(0.,d)*.37;
   float beam=1.-smoothstep(.2,1.36,abs(x-.71)/width);
-  float cutoff=1.-smoothstep(-.4,.15+d*.016,v.y);
+  // Low beam follows road grade. A shallow upsweep illuminates the verge.
+  float along=max(0.,d);
+  float cutoff=1.-smoothstep(-.38,.13+along*.012,v.y-ahead.y*d+.009*along);
+  beam*=.62+.38/(1.+.003*along*along);
   return lightOn*beam*cutoff*smoothstep(.25,3.,d)*(1.-smoothstep(6.,72.,d));
 }
 vec3 fogColor(vec3 v){

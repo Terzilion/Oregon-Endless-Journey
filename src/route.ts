@@ -41,7 +41,31 @@ export class Route {
     this.b = hash(seed + 33) * 6
     this.c = hash(seed - 16) * 6
   }
+  private knots = new Map<number, number>()
+  // A uniform cubic B-spline filters tight changes in the terrain-guided
+  // alignment. Every chunk evaluates the same four global control points.
+  private knot(index: number) {
+    const cached = this.knots.get(index)
+    if (cached !== undefined) return cached
+    if (this.knots.size >= 48) this.knots.delete(this.knots.keys().next().value!)
+    const x = this.alignment(index * 14)
+    this.knots.set(index, x)
+    return x
+  }
   x(s: number) {
+    const q = s / 14,
+      i = Math.floor(q),
+      t = q - i,
+      a = 1 - t
+    return (
+      (a * a * a * this.knot(i - 1) +
+        (4 - 6 * t * t + 3 * t * t * t) * this.knot(i) +
+        (4 - 6 * a * a + 3 * a * a * a) * this.knot(i + 1) +
+        t * t * t * this.knot(i + 2)) /
+      6
+    )
+  }
+  private alignment(s: number) {
     const land = this.land(s)
     const bend = 0.62 * land.ridge + 0.38 * land.gorge
     const approach = smooth((abs(s - this.near(s).d) - 46) / 112)
@@ -175,17 +199,30 @@ export class Route {
       h = mix(h, terrace, shore * (1 - smooth((r - 83) / 148)))
     }
     const water = this.basin(s, u, f)
+    // Build a low, closed bank before cutting a stream or a level lake.
+    // The lip also bounds the basin where a downhill valley is below lake level.
+    const rim = this.basin(s, u, f, 12)
+    if (rim > 0) {
+      const bank = (f.kind === 'rest' ? this.y(f.d) - road : 0) - 0.36
+      h = mix(h, Math.max(h, bank), smooth(rim / 0.02))
+    }
     const bed = (f.kind === 'rest' && water > 0 ? this.y(f.d) - road : 0) - 2.35 + sin(u * 0.52) * 0.25
     const run = r - outer
     const shoulder = mix(crown(EDGE), deck, smooth((outer - EDGE) / 2)) - 0.055 * Math.min(1.2, run)
     return road + mix(shoulder, mix(h, bed, water), smooth((run - 0.75) / (raised > 0 ? 5 : 2.4)))
   }
-  basin(s: number, u: number, f = this.near(s)) {
+  basin(s: number, u: number, f = this.near(s), margin = 0) {
     if (f.kind !== 'rest' && f.kind !== 'ford') return 0
     const dir = -f.side * u
     const t = s - f.d
     const width = f.kind === 'rest' ? 34 : 8 + 3 * sin(s / 16)
     const center = f.kind === 'rest' ? 45 : 23 + 5 * sin(s / 25 + this.a)
-    return smooth((width + 6 - abs(dir - center)) / 8) * smooth((183 - abs(t)) / 51) * smooth((dir - 7) / 4)
+    const headroom = f.kind === 'rest' ? smooth((1.05 + margin * 0.08 - (this.y(f.d) - this.y(s))) / 0.55) : 1
+    return (
+      headroom *
+      smooth((width + margin + 6 - abs(dir - center)) / 8) *
+      smooth((183 + margin - abs(t)) / 51) *
+      smooth((dir - 7 + margin * 0.12) / 4)
+    )
   }
 }

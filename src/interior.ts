@@ -260,6 +260,9 @@ function dashboard(b: Shell, parent: T.Object3D, ins: Instruments) {
   }
   // Instrument binnacle, recessed faces and padded brow.
   b.box(0.015, -0.324, -0.755, 0.459, 0.209, 0.269, 0x191b1d, 0.029, vinyl)
+  // Stitched brow with a rolled edge above the instrument lenses.
+  b.bar(vec(-0.179, -0.23, -0.619), vec(0.209, -0.23, -0.619), 0.004, 0x35312b, vinyl)
+  for (let i = 0; i < 42; i++) b.box(-0.172 + i * 0.0091, -0.229, -0.615, 0.0055, 0.0011, 0.001, 0xb09876)
   b.box(0.015, -0.32, -0.612, 0.426, 0.184, 0.023, 0x101112, 0.01)
   panel(parent, ins.cluster, 0.015, -0.323, -0.591, 0.389, 0.159, -0.095)
   for (const x of [-0.088, 0.118]) {
@@ -280,6 +283,23 @@ function dashboard(b: Shell, parent: T.Object3D, ins: Instruments) {
   for (const x of [0.274, 0.476]) {
     b.knob(x, -0.296, -0.583, 0.018, 0.012, 0xaaa79c, metal)
     b.knob(x, -0.296, -0.573, 0.016, 0.02, 0x252525)
+    for (let j = 0; j < 20; j++) {
+      const a = (j * pi) / 10
+      b.box(
+        x + 0.016 * Math.sin(a),
+        -0.296 + 0.016 * Math.cos(a),
+        -0.573,
+        0.0011,
+        0.0016,
+        0.017,
+        0x51534f,
+        0,
+        polymer,
+        0,
+        0,
+        -a
+      )
+    }
     b.knob(x, -0.296, -0.562, 0.013, 0.003, 0x383936)
     b.box(x, -0.286, -0.559, 0.0015, 0.008, 0.003, 0xffd49c, 0, amber)
   }
@@ -381,11 +401,22 @@ function seats(b: Shell, scene: T.Scene) {
   b.box(0.36, -0.496, -0.371, 0.158, 0.014, 0.235, 0xb97f51, 0.005, walnut)
   b.box(0.36, -0.488, -0.371, 0.104, 0.013, 0.193, steel, 0.005, metal)
   b.box(0.36, -0.483, -0.371, 0.098, 0.009, 0.182, black, 0.004)
-  for (const x of [-0.079, 0.062]) {
-    b.box(x, -0.934, -0.754, 0.089, 0.111, 0.023, black, 0.009, polymer, -0.4)
-    for (let j = -2; j <= 2; j++)
-      b.box(x + j * 0.015, -0.934, -0.741, 0.007, 0.084, 0.013, 0x353638, 0, polymer, -0.4)
-  }
+  // Hinged pedal arms are separate batches, with transverse rubber treads.
+  return [-0.079, 0.062].map((x, i) => {
+    const assembly = new T.Group(),
+      pad = new Shell()
+    assembly.position.set(x, -0.711, -0.821)
+    pad.bar(vec(0, 0, 0), vec(0, -0.218, 0.068), 0.012, 0x373738)
+    const w = i ? 0.063 : 0.115
+    pad.box(0, -0.221, 0.067, w, i ? 0.133 : 0.088, 0.023, black, 0.009, polymer, -0.4)
+    for (let j = -3; j <= 3; j++) {
+      const y = j * (i ? 0.014 : 0.009)
+      pad.box(0, -0.216 + y, 0.079 - 0.42 * y, w - 0.011, 0.004, 0.006, 0x444646, 0, polymer, -0.4)
+    }
+    pad.bake(assembly)
+    scene.add(assembly)
+    return assembly
+  })
 }
 
 function trim(b: Shell, paint: T.MeshPhysicalMaterial, scene: T.Scene) {
@@ -411,6 +442,18 @@ function trim(b: Shell, paint: T.MeshPhysicalMaterial, scene: T.Scene) {
     b.box(x, -0.67, 0.445, 0.113, 0.84, 3.01, 0x302d28, 0.033, vinyl)
     b.box(x - side * 0.026, -0.267, 0.445, 0.128, 0.066, 2.98, 0x282b2a, 0.026, vinyl)
     b.box(x, 0.267, 0.681, 0.132, 0.115, 2.67, 0x7d7262, 0.034, vinyl)
+    // Retractor, webbing, slotted upper guide and hanging latch plate.
+    for (const z of [0.29, 1.29]) {
+      const pillar = x - 0.113 * side
+      b.box(pillar, -0.33, z, 0.009, 0.87, 0.048, 0x302a25, 0.003, vinyl)
+      for (const q of [-1, 1])
+        b.box(pillar - 0.005 * side, -0.33, z + q * 0.02, 0.002, 0.85, 0.0017, 0x6a5846)
+      b.box(pillar, 0.093, z, 0.046, 0.039, 0.096, 0x282724, 0.009)
+      b.box(pillar - 0.022 * side, 0.091, z, 0.009, 0.014, 0.056, black, 0.004)
+      b.box(pillar - 0.013 * side, -0.149, z, 0.023, 0.058, 0.068, charcoal, 0.009)
+      b.box(pillar - 0.013 * side, -0.195, z, 0.005, 0.041, 0.032, steel, 0.002, metal)
+      b.box(pillar - 0.016 * side, -0.199, z, 0.002, 0.013, 0.017, black)
+    }
     // A-pillars taper toward the roof and the side window seal follows the slope.
     b.bar(vec(x, -0.315, -1.07), vec(x - side * 0.046, 0.31, -0.584), 0.061, 0x302f2b, vinyl, 0.042)
     b.bar(
@@ -425,11 +468,6 @@ function trim(b: Shell, paint: T.MeshPhysicalMaterial, scene: T.Scene) {
     for (const z of [0.287, 1.283, 1.941]) {
       b.box(x, -0.002, z, 0.104, 0.617, 0.131, 0x39362f, 0.023, vinyl)
       b.box(x - side * 0.039, -0.002, z, 0.056, 0.61, 0.094, 0x897d6b, 0.02)
-      if (z < 1.6) {
-        b.box(x - side * 0.068, 0.091, z, 0.037, 0.086, 0.07, 0x3d3b39, 0.01)
-        b.box(x - side * 0.092, -0.243, z, 0.013, 0.7, 0.047, 0x252422, 0.004, vinyl, -0.069)
-        b.box(x - side * 0.091, 0.068, z, 0.02, 0.025, 0.072, 0x090b0b, 0.007)
-      }
     }
     for (const z of [-0.36, 0.782]) {
       const len = z < 0 ? 1.13 : 0.847
@@ -499,7 +537,7 @@ export function buildInterior(scene: T.Scene, instruments: Instruments, rear: T.
   const paint = enamel()
   dashboard(shell, scene, instruments)
   const wheel = steering(scene, shell)
-  seats(shell, scene)
+  const pedals = seats(shell, scene)
   trim(shell, paint, scene)
   const cup = coffee(scene)
   const reflection = new T.MeshBasicMaterial({ map: rear, color: 0xe1e6e2 })
@@ -550,5 +588,5 @@ export function buildInterior(scene: T.Scene, instruments: Instruments, rear: T.
       panel(scene, beads, 0.36 + sign * 0.815, 0, z, len, 0.55, 0, (-sign * pi) / 2)
     }
   panel(scene, beads, 0.36, 0, 1.965, 1.53, 0.55, 0, pi)
-  return { wheel, paint, cup, beads, mirrors, reflection, smoked }
+  return { pedals, wheel, paint, cup, beads, mirrors, reflection, smoked }
 }

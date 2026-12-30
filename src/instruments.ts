@@ -136,6 +136,8 @@ export class Instruments {
     const stamp = [
       mph,
       Math.round(p.v * 4),
+      Math.round(p.rpm / 25),
+      drive.gear,
       Math.round(p.fuel),
       p.parked,
       p.auto,
@@ -151,11 +153,18 @@ export class Instruments {
       g.scale(2, 2)
       g.translate(-360, -707)
       needle(g, 752, mph / 120)
-      needle(g, 480, 0.098 + p.v * 0.0118 + Math.sin(p.v * 0.96) * 0.029)
+      needle(g, 480, p.rpm / 8000)
       g.shadowColor = '#ff9817aa'
       g.shadowBlur = 4
       txt(g, 616, 796, String(mph), 32)
-      txt(g, 616, 816, p.parked ? 'P' : p.auto ? 'AUTO ' + p.cruise : 'D', 13, p.auto ? '#bbdcad' : '#ffce89')
+      txt(
+        g,
+        616,
+        816,
+        p.parked ? 'P' : p.auto ? 'AUTO ' + p.cruise : 'D' + drive.gear,
+        13,
+        p.auto ? '#bbdcad' : '#ffce89'
+      )
       txt(g, 638, 744, Math.round(p.fuel) + '%', 13)
       txt(g, 480, 861, (p.distance / 1609.344).toFixed(1) + ' MI', 11)
       txt(g, 752, 861, Math.round(p.v * 3.6) + ' KM/H', 11)
