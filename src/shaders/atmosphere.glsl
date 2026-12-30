@@ -1,3 +1,4 @@
+uniform vec3 vehicle;
 uniform vec3 mist,sky,head,ahead,sunlight;
 uniform float daylight,haze,wet,rain,cloud,clock,lightOn,reflectQ,pond,wash,farLimit,horizon,phaseZ,detail;
 uniform sampler2D noiseMap;
@@ -18,7 +19,7 @@ float fogg(vec3 v){
   return max(airDepth(v),smoothstep(.72*farLimit,farLimit,length(v)));
 }
 float lamp(vec3 p){
-  vec3 v=p-head;
+  vec3 v=p-vehicle;
   float d=dot(v,ahead);
   float x=abs(v.x*ahead.z-v.z*ahead.x);
   float width=1.6+max(0.,d)*.37;

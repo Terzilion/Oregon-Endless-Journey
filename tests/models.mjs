@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
 test('Blender meshes have valid indices and finite positions and normals', () => {
-  const b = readFileSync(new URL('../src/art/oregon.bin', import.meta.url))
+  const b = Buffer.concat(['oregon', 'forecourt'].map((name) =>
+    readFileSync(new URL('../src/art/' + name + '.bin', import.meta.url))))
   const names = new Set()
   for (let at = 0; at < b.length;) {
     const name = b.toString('ascii', at, at + 16).split('\0')[0]
@@ -36,6 +37,10 @@ test('Blender meshes have valid indices and finite positions and normals', () =>
     'rail',
     'support',
     'terminal',
+    'pump', 'pumpPaint', 'pumpLight', 'fittings',
+    'canopy', 'fascia', 'stripLight', 'ceiling',
+    'bin', 'planter', 'locker', 'sconce', 'sconceLight', 'espresso', 'shelf',
+    'wagonPaint', 'autoGlass', 'wheels',
   ])
     assert.ok(names.has(name), name)
 })

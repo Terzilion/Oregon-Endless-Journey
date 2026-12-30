@@ -1,8 +1,12 @@
+import { architecture } from './architecture'
+import { forecourts } from './forecourts'
 import * as T from 'three'
 import { type Route, type Stop, L, smooth } from './route'
 import type { Chunk } from './world'
-import { side } from './materials'
-import { signAtlas } from './stopAtlas'
+import { tile, uni } from './materials'
+import { model } from './models'
+import { wagon } from './wagon'
+import { signAtlas, atlasRows } from './stopAtlas'
 import cedar from './art/stop-cedar-diff.webp'
 import normal from './art/stop-cedar-nor_gl.webp'
 import arm from './art/stop-cedar-arm.webp'
@@ -44,7 +48,12 @@ wood.onBeforeCompile = (shader) => {
   )
 }
 const exterior = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.61, metalness: 0.09 })
-const illuminated = new T.MeshBasicMaterial({ vertexColors: true, map: signAtlas(), toneMapped: false })
+const illuminated = new T.MeshBasicMaterial({ vertexColors: true, map: signAtlas(), toneMapped: false, alphaTest: 0.4 })
+const enamel = new T.MeshStandardMaterial({
+  vertexColors: true, metalness: 0.29, roughness: 0.44, roughnessMap: tile('zinc-p'),
+  normalMap: tile('zinc-n'), normalScale: new T.Vector2(0.055, 0.055),
+})
+const lit = new T.MeshBasicMaterial({ vertexColors: true })
 const occlusion = new T.ShaderMaterial({
   transparent: true,
   depthWrite: false,
@@ -71,7 +80,14 @@ const cube = new T.BoxGeometry(),
   plane = new T.PlaneGeometry(),
   floor = plane.clone().rotateX(-Math.PI / 2)
 const rgb = new T.Color()
-const materials = [exterior, illuminated, exterior, wood, occlusion]
+const glass = new T.MeshStandardMaterial({
+  transparent: true, depthWrite: false, vertexColors: true, opacity: 0.24,
+  metalness: 0.56, roughness: 0.12, envMapIntensity: 2,
+})
+const stock = new T.MeshStandardMaterial({
+  vertexColors: true, roughness: 0.57, emissive: 0x643913, emissiveIntensity: 0.47,
+})
+const materials = [exterior, illuminated, exterior, wood, occlusion, glass]
 
 // Stamp indexed primitives straight into a site batch. No per-board meshes or material clones.
 class Surface {
@@ -117,7 +133,7 @@ class Surface {
       if (layer === 1) {
         this.uv.push(
           ((tile % 4) + 0.016 + uv.getX(i) * 0.968) / 4,
-          1 - (Math.floor(tile / 4) + 0.03 + (1 - uv.getY(i)) * 0.94) / 8
+          1 - (Math.floor(tile / 4) + 0.03 + (1 - uv.getY(i)) * 0.94) / atlasRows
         )
       } else if (layer === 3) {
         this.uv.push(((nx ? l : w) * uv.getX(i)) / 1.46, (h * uv.getY(i)) / 1.85)
@@ -197,6 +213,26 @@ function builder(chunk: Chunk, r: Route, d: number, pivot = 0) {
   function shadow(x: number, z: number, w: number, l: number) {
     parts[4].add(floor, x - pivot, 0.049, z, w, 1, l, 0, 0, 0, 0, 4)
   }
+  // Shared Blender buffers stay alive when an individual district is recycled.
+  const batches = new Map<string, T.InstancedMesh>()
+  function prop(name: string, x: number, y: number, z: number, mat: T.Material = enamel, near = false, yaw = 0) {
+    const key = name + '/' + mat.uuid
+    let mesh = batches.get(key)
+    if (!mesh) {
+      mesh = new T.InstancedMesh(model(name), mat, 12)
+      mesh.count = 0
+      mesh.receiveShadow = mat !== lit
+      mesh.castShadow = mat !== lit && !near
+      batches.set(key, mesh)
+      const group = near ? detail : root
+      group.add(mesh)
+    }
+    mesh.setMatrixAt(mesh.count++, new T.Matrix4().makeRotationY(yaw).setPosition(x - pivot, y, z))
+  }
+  function solid(x: number, z: number, radius: number) {
+    const pos = new T.Vector3(x - pivot, 0, z).applyMatrix4(transform)
+    chunk.solids.push({ x: pos.x, s: chunk.idNum * L - pos.z, radius })
+  }
   function finish() {
     parts.forEach((s, i) => s.bake(i === 2 ? detail : root, i))
     parts.length = 0
@@ -205,35 +241,9 @@ function builder(chunk: Chunk, r: Route, d: number, pivot = 0) {
         detail.visible = Math.abs(s - d) < 104
       })
   }
-  return { block, cylinder, panel, shadow, finish, root }
+  return { block, cylinder, panel, shadow, prop, solid, finish, root }
 }
 type Builder = ReturnType<typeof builder>
-
-// Draw the parking surface with the exact same metric UVs, lights and rain as the turnout.
-function apron(chunk: Chunk, r: Route, f: Stop) {
-  const vs: number[] = [],
-    uv: number[] = [],
-    idx: number[] = []
-  for (let i = -29; i <= 29; i++) {
-    const s = f.d + i,
-      base = vs.length / 3,
-      edge = 29 - 6 * smooth((Math.abs(i) - 24) / 5)
-    for (const u of [r.branch(s, f) + 2.35, edge]) {
-      vs.push(r.x(s) + u, r.y(s) + 0.024, chunk.idNum * L - s)
-      uv.push(u, (f.d % 9216) + i)
-    }
-    if (i > -29) idx.push(base - 2, base - 1, base, base, base - 1, base + 1)
-  }
-  const geo = new T.BufferGeometry()
-  geo.setAttribute('position', new T.Float32BufferAttribute(vs, 3))
-  geo.setAttribute('uv', new T.Float32BufferAttribute(uv, 2))
-  geo.setIndex(idx)
-  geo.computeVertexNormals()
-  const mesh = new T.Mesh(geo, side)
-  mesh.receiveShadow = true
-  chunk.add(mesh)
-  chunk.mirrors.push(mesh)
-}
 
 function windowBay(b: Builder, x: number, z: number, width: number, tile: number, turn = 0, tint = 0xffffff) {
   const { block, panel } = b
@@ -263,19 +273,16 @@ function windowBay(b: Builder, x: number, z: number, width: number, tile: number
     for (let j = 0; j < 4; j++) mount(0, 2.54 - j * 0.081, 0.121, width, 0.042, 0.024, 0x775e41)
 }
 
-function cabin(b: Builder, x: number, w: number, l: number, brand: number, kind: 'coffee' | 'fuel' | 'home') {
-  const { block, panel, cylinder, shadow } = b,
-    home = kind === 'home',
-    coffee = kind === 'coffee'
-  const h = home ? 3.04 : 3.72,
+function driveThru(b: Builder, x: number, w: number, l: number, brand: number) {
+  const { block, panel, cylinder, shadow } = b
+  const h = 3.72,
     z = l * 0.5,
     wall = x - w * 0.5,
-    pitch = home ? 0.39 : 0.43,
+    pitch = 0.43,
     sheet = brand === 1 ? 0x31403c : 0x363330
   const angle = Math.atan(pitch),
     roofLength = (w * 0.5 + 0.65) / Math.cos(angle),
     peak = h + pitch * w * 0.5
-  block(x, h * 0.5, 0, w, h, l, frames[brand], 3)
   block(x, 0.087, 0, w + 0.26, 0.56, l + 0.25, stone)
   block(x, 0.406, 0, w + 0.18, 0.135, l + 0.15, trim)
   block(x, h - 0.16, 0, w + 0.21, 0.25, l + 0.21, trim)
@@ -285,19 +292,19 @@ function cabin(b: Builder, x: number, w: number, l: number, brand: number, kind:
     block(cx, cy, 0, roofLength + 0.07, 0.154, l + 1.4, sheet, 0, -sign * angle)
     block(cx, cy - 0.112, z + 0.64, roofLength + 0.09, 0.199, 0.14, trim, 0, -sign * angle)
     block(cx, cy - 0.042, z + 0.724, roofLength + 0.1, 0.054, 0.044, ivory, 2, -sign * angle)
-    for (let i = 0; i <= (home ? 4 : Math.floor((l + 1.3) / 0.61)); i++) {
-      const dz = home ? (i * l) / 4 - z : i * 0.61 - z - 0.61
+    for (let i = 0; i <= (Math.floor((l + 1.3) / 0.61)); i++) {
+      const dz = i * 0.61 - z - 0.61
       block(cx, cy + 0.092, dz, roofLength, 0.05, 0.034, 0x48514e, 2, -sign * angle)
     }
     const edge = x + w * 0.5 * sign
     for (const k of [-1, 1]) block(edge, h * 0.5, k * z, 0.21, h, 0.18, trim)
     block(edge + sign * 0.57, h - 0.31, 0, 0.19, 0.19, l + 1.4, metal)
     cylinder(edge + sign * 0.16, (h - 0.28) * 0.5, -z + 0.23, 0.117, h - 0.28, metal)
-    for (let i = 0; i < (home ? 3 : 7); i++)
+    for (let i = 0; i < 7; i++)
       block(
         edge + sign * 0.22,
         h - 0.4,
-        -z + (i * l) / (home ? 2 : 6),
+        -z + (i * l) / 6,
         0.71,
         0.133,
         0.105,
@@ -327,30 +334,73 @@ function cabin(b: Builder, x: number, w: number, l: number, brand: number, kind:
   block(x + w * 0.23, peak + 0.74, -l * 0.23, 0.81, 0.079, 0.88, metal, 2)
   cylinder(x + w * 0.23, peak + 1.014, -l * 0.23, 0.24, 0.53, metal)
   cylinder(x + w * 0.23, peak + 1.29, -l * 0.23, 0.399, 0.087, metal)
-  const tile = home ? 21 : coffee ? 20 : 19
+  const tile = 20
   for (const sign of [-1, 1]) {
-    windowBay(b, x + sign * w * 0.276, z, w * 0.28, tile, 0, home && sign > 0 ? 0x706356 : 0xffffff)
-    if (!home) block(x + sign * w * 0.393, 1.76, z + 0.24, 0.181, 3.54, 0.18, trim)
+    windowBay(b, x + sign * w * 0.276, z, w * 0.28, tile)
+    block(x + sign * w * 0.393, 1.76, z + 0.24, 0.181, 3.54, 0.18, trim)
   }
   block(x, 1.31, z + 0.082, 1.32, 2.61, 0.189, trim)
   block(x, 1.34, z + 0.19, 1.066, 2.36, 0.063, accents[brand], 2)
   panel(tile, x, 1.81, z + 0.228, 0.755, 1.13)
   cylinder(x + 0.42, 1.24, z + 0.268, 0.052, 0.365, ivory)
   block(x, 0.102, z + 0.58, w * 0.83, 0.237, 1.11, stone)
-  if (home) {
-    block(x, 2.81, z + 0.45, 2.35, 0.17, 1.45, sheet)
-    for (const s of [-1, 1]) block(x + s * 0.95, 1.41, z + 1, 0.122, 2.82, 0.122, trim)
-    return
-  }
   shadow(x, 0, w + 3.1, l + 3.4)
   block(x, 3.53, z + 0.316, w * 0.7, 1.28, 0.249, metal)
-  panel(coffee ? brand : brand + 3, x, 3.53, z + 0.447, w * 0.68, 1.164)
-  const sideCount = coffee ? 3 : 4
+  panel(brand, x, 3.53, z + 0.447, w * 0.68, 1.164)
+  // Set the side wall back behind the counter. Each bay has a real recess,
+  // glass, a back wall and either stock, equipment or a serving hatch.
+  const sideCount = 3
+  const spacing = l / (sideCount + 0.32)
+  const width = (l / sideCount) * 0.72
+  const jamb = spacing - width
+  block(x + 0.81, h * 0.5, 0, w - 1.62, h, l, frames[brand], 3)
+  block(wall + 0.818, 0.464, 0, 1.639, 0.924, l, frames[brand], 3)
+  block(wall + 0.818, 3.153, 0, 1.639, 1.139, l, frames[brand], 3)
+  for (let i = 0; i <= sideCount; i++) {
+    const end = !i || i === sideCount
+    const post = end ? (l - spacing * (sideCount - 1) - width) / 2 : jamb
+    const dz = end ? (i ? 1 : -1) * (l - post) / 2 : (i - sideCount * 0.5) * spacing
+    block(wall + 0.814, 1.755, dz, 1.633, 1.66, post, frames[brand], 3)
+  }
+
   for (let i = 0; i < sideCount; i++) {
     const dz = ((i + 0.5 - sideCount * 0.5) * l) / (sideCount + 0.32)
-    windowBay(b, wall, dz, (l / sideCount) * 0.72, tile, left)
-    block(wall - 0.432, 2.63, dz, 0.437, 0.103, 0.124, metal, 2, 0.56)
-    cylinder(wall - 0.748, 2.84, dz, 0.235, 0.094, 0xffd692, 1)
+    const open = i === 1
+    panel(20, wall + 1.61, 1.756, dz, width + 0.03, 1.679, left, 0, [0xffe6ce,0xcca475,0xf6e6db,0xd1dde0][i])
+    block(wall + 0.68, 0.974, dz, 1.81, 0.108, width + 0.21, trim)
+    for (const sign of [-1, 1]) {
+      block(wall - 0.05, 1.78, dz + (width / 2 + 0.025) * sign, 0.16, 1.807, 0.114, ivory)
+      block(wall - 0.069, 1.78 + sign * 0.833, dz, 0.141, 0.097, width + 0.29, ivory)
+      block(wall + 0.82, 2.507, dz + sign * 0.57, 0.56, 0.055, 0.075, 0xffdfa9, 1)
+    }
+    block(wall - 0.012, 2.203, dz, 0.119, 0.068, width, metal)
+    block(wall - 0.037, 2.415, dz, 0.061, 0.368, width, 0x94acb1, 5)
+    if (!open) {
+      block(wall - 0.033, 1.612, dz, 0.039, 1.162, width, 0x7796a7, 5)
+      if (i !== 2)
+        block(wall - 0.047, 1.798, dz, 0.074, 1.622, 0.075, metal)
+    } else {
+      block(wall + 0.106, 1.601, dz - 0.724, 0.038, 1.151, 0.369, 0x7796a7, 5)
+      block(wall + 0.086, 1.601, dz - 0.523, 0.056, 1.151, 0.049, metal)
+    }
+    if (i === 2) {
+      panel(22, wall + 0.33, 1.603, dz, 0.78, 1.06, left)
+      for (const t of [-1, 1]) cylinder(wall + 0.34, 2.36, dz + t * 0.325, 0.021, 0.49, metal)
+    } else if (open) {
+      b.prop('espresso', wall + 0.62, 1.032, dz - 0.155, stock, true)
+    } else {
+      for (let j = 0; j < (i % 2 ? 2 : 3); j++)
+        b.prop('shelf', wall + 0.51 + i % 2 * 0.24, 1.04 + j * 0.392, dz, stock, true, i % 2 * Math.PI)
+    }
+
+    b.prop('sconce', wall - 0.12, 2.578, dz, enamel, true)
+    b.prop('sconceLight', wall - 0.12, 2.578, dz, lit, true)
+  }
+  for (const sign of [-1, 1]) {
+    b.prop('planter', x + sign * (w * 0.42), 0.04, z + 1.32, exterior, true)
+    b.prop('planter', wall - 0.32, 0.04, sign * (z + 1.42), exterior, true)
+    shadow(x + sign * (w * 0.42), z + 1.32, 1.82, 1.9)
+    shadow(wall - 0.32, sign * (z + 1.42), 1.88, 1.76)
   }
   panel(23, x + w * 0.275, 1.805, z + 0.206, 0.957, 0.461)
   block(wall - 0.72, 3.021, 0, 1.65, 0.116, l + 0.35, sheet, 0, 0.125)
@@ -360,148 +410,75 @@ function cabin(b: Builder, x: number, w: number, l: number, brand: number, kind:
     block(wall - 1.36, 1.381, sign * (z - 0.263), 0.196, 2.78, 0.197, trim)
     block(wall - 1.36, 0.252, sign * (z - 0.263), 0.288, 0.613, 0.27, stone, 2)
     shadow(wall - 1.36, sign * (z - 0.263), 1.25, 1.25)
-    block(wall - 0.92, 2.548, sign * (z - 0.263), 0.982, 0.143, 0.131, trim, 2, 0.51)
+    block(wall - 0.87, 2.513, sign * (z - 0.263), 1.224, 0.143, 0.131, trim, 2, 0.646)
   }
-  if (coffee) {
-    block(wall - 0.326, 1.09, 0, 0.71, 0.13, 2.61, 0xb3825b)
-    for (const z of [-0.77, -0.65, -0.53, 0.65, 0.77]) {
-      cylinder(wall - 0.44, 1.25, z, 0.098, 0.189, ivory)
-      cylinder(wall - 0.44, 1.349, z, 0.11, 0.022, metal)
-    }
-    panel(29, wall - 1.605, 2.91, 0, 1.44, 0.55, left)
-    for (let j = -5; j <= 5; j++) {
-      const y = 2.5 + 0.142 * (j / 5) ** 2
-      cylinder(wall - 1.47, y, j * 0.633, 0.062, 0.105, 0xffda8a, 1)
-      cylinder(wall - 1.47, (2.75 + y) * 0.5, j * 0.633, 0.018, 2.75 - y, metal)
-    }
-    block(wall - 0.92, 1.36, z + 0.51, 1.16, 1.67, 0.156, trim)
-    block(wall - 0.92, 0.334, z + 0.51, 0.118, 0.842, 0.127, metal)
-    shadow(wall - 0.92, z + 0.51, 1.39, 0.91)
-    panel(22, wall - 0.92, 1.36, z + 0.599, 1.059, 1.55)
-  } else {
-    panel(30, wall - 1.605, 3.02, 0, 2.34, 0.731, left)
-    block(wall - 0.395, 0.073, 0, 1.98, 0.241, l + 0.85, stone)
+  block(wall - 0.326, 1.09, 0, 0.71, 0.13, 2.61, 0xb3825b)
+  for (const z of [-0.77, -0.65, -0.53, 0.65, 0.77]) {
+    cylinder(wall - 0.44, 1.25, z, 0.098, 0.189, ivory)
+    cylinder(wall - 0.44, 1.349, z, 0.11, 0.022, metal)
   }
+  b.prop('bin', wall - 1.07, 0.03, -z - 0.54, enamel, true)
+  panel(29, wall - 1.64, 2.91, 0, 1.44, 0.55, left)
+  for (let j = -5; j <= 5; j++) {
+    const y = 2.5 + 0.142 * (j / 5) ** 2
+    cylinder(wall - 1.47, y, j * 0.633, 0.062, 0.105, 0xffda8a, 1)
+    cylinder(wall - 1.47, (2.75 + y) * 0.5, j * 0.633, 0.018, 2.75 - y, metal)
+  }
+  block(wall - 0.92, 1.36, z + 0.51, 1.16, 1.67, 0.156, trim)
+  block(wall - 0.92, 0.334, z + 0.51, 0.118, 0.842, 0.127, metal)
+  shadow(wall - 0.92, z + 0.51, 1.39, 0.91)
+  panel(22, wall - 0.92, 1.36, z + 0.599, 1.059, 1.55)
 }
 
-function fuelIsland(b: Builder, brand: number) {
-  const { block, panel, cylinder, shadow } = b,
-    h = 4.72 + brand * 0.123,
-    length = 17.33 + brand * 0.56,
-    paint = accents[brand]
-  // Deep fascia, rolled trim, soffit louvers and recessed fluorescent fittings.
-  block(11.42, h, 0, 10.06, 0.694, length, paint)
-  block(11.42, h + 0.357, 0, 10.12, 0.105, length + 0.041, metal)
-  block(11.42, h - 0.36, 0, 10.095, 0.079, length + 0.048, 0xffd78e, 1)
-  block(11.42, h - 0.428, 0, 10.064, 0.108, length + 0.02, 0xafaca0)
-  block(11.42, h + 0.12, 0, 10.082, 0.114, length + 0.022, ivory)
-  panel(brand + 3, 11.418, h + 0.044, length * 0.5 + 0.041, 2.772, 0.682)
-  panel(brand + 3, 6.356, h + 0.044, 2.58, 2.772, 0.682, left)
-  for (let i = 0; i < 19; i++) block(11.42, h - 0.492, (i - 9) * 0.95, 9.98, 0.025, 0.032, 0x5b5750, 2)
-  for (const i of [-1, 0, 1]) {
-    const z = i * 5.57
-    shadow(12.12, z, 3.19, 4.7)
-    for (const s of [-1, 1]) {
-      block(11.59 + s * 2.15, h - 0.534, z, 1.084, 0.109, 1.69, metal)
-      for (let k = -1; k <= 1; k++)
-        block(11.59 + s * 2.15 + k * 0.28, h - 0.592, z, 0.21, 0.03, 1.493, 0xfff0cc, 1)
-      cylinder(11.48, 0.537, z + s * 1.262, 0.16, 1.12, 0xf6b036, 0)
-      cylinder(11.48, 0.941, z + s * 1.262, 0.169, 0.088, 0xf7ecc9, 1)
-      cylinder(11.48, 1.108, z + s * 1.262, 0.158, 0.037, metal)
-    }
-    block(12.414, h * 0.5, z, 0.344, h, 0.354, metal)
-    block(12.414, 2.554, z, 0.397, 2.982, 0.404, stone, 2)
-    block(12.096, 0.142, z, 1.428, 0.282, 2.274, stone)
-    block(12.096, 0.091, z, 1.472, 0.13, 2.35, 0x4c5050)
-    block(11.914, 1.189, z, 0.815, 1.907, 1.22, ivory)
-    block(11.914, 0.698, z, 0.844, 0.815, 1.24, paint)
-    block(11.914, 0.348, z, 0.891, 0.123, 1.292, metal)
-    block(11.914, 2.179, z, 0.981, 0.18, 1.471, paint)
-    block(11.914, 2.058, z, 0.96, 0.043, 1.445, 0xffdfaa, 1)
-    block(11.911, 1.531, z, 0.846, 0.771, 1.243, metal)
-    panel(24, 11.479, 1.565, z, 0.959, 0.529, left)
-    panel(25, 11.47, 0.687, z, 0.811, 0.434, left)
-    panel(27 - i, 11.472, 1.531, z - 0.51, 0.139, 0.139, left)
-    block(12.09, 3.53, z, 0.734, 0.61, 0.754, paint)
-    panel(27 - i, 12.09, 3.53, z + 0.382, 0.542, 0.542)
-    panel(27 - i, 11.717, 3.53, z, 0.542, 0.542, left)
-    for (const k of [-1, 0, 1])
-      block(11.456, 1.097, z + k * 0.267, 0.094, 0.149, 0.213, k === 0 ? 0xc19440 : 0x282e2b, 2)
-    block(11.941, 1.366, z + 0.684, 0.179, 0.512, 0.127, 0x151b1b, 2, 0.218)
-    block(11.771, 1.419, z + 0.704, 0.144, 0.358, 0.102, paint, 2, -0.41)
-    cylinder(11.822, 1.627, z + 0.688, 0.049, 0.223, stone, 2, -0.464)
-    // Hose follows a continuous U, with a proper circular cross-section.
-    for (const sign of [-1, 1]) {
-      const px = 11.94 + sign * 0.247,
-        top = sign > 0 ? 2.135 : 1.324
-      cylinder(px, (top + 0.68) * 0.5, z + 0.742, 0.055, top - 0.68, 0x171a1b)
-    }
-    for (let j = 0; j < 9; j++) {
-      const a = (Math.PI * (j + 0.5)) / 9
-      cylinder(
-        11.94 + 0.247 * Math.cos(a),
-        0.68 - 0.247 * Math.sin(a),
-        z + 0.742,
-        0.055,
-        0.092,
-        0x171a1b,
-        2,
-        -a
-      )
-    }
-  }
-}
-
-// Reposition a single light instead of changing the renderer's light count on every approach.
-const lamp = new T.PointLight(0xffcb8b, 0, 15, 2)
+// Fixed light count keeps the same shader variants while crossing districts.
+// Each pool is centred beneath a fitting, clear of the support columns.
+const lamps = Array.from({ length: 6 }, () => new T.PointLight(0xffdbac, 0, 14, 2))
 let lampOwner: T.Group | null = null
-function siteLamp(chunk: Chunk, b: Builder, d: number, gas: boolean) {
-  const pos = new T.Vector3(gas ? 0.04 : 2.33, gas ? 3.96 : 2.51, gas ? 0 : 0.856).applyMatrix4(b.root.matrix)
+function siteLamp(chunk: Chunk, b: Builder, stop: Stop) {
+  const { d, brand, kind } = stop
+  const gas = kind === 'fuel'
+  const [x, z] = forecourts[brand].pumps[3]
+  const locations = gas
+    ? [[9.75, 3.91, -5.2], [9.75, 3.91, 5.2], [x - 2.21, 3.91, z - 4.9],
+       [x - 2.21, 3.91, z + 4.9], [29.12, 3.18, 3.8], [29.12, 3.18, -5.8]]
+    : [-1, 0, 1].map((k) => [11.93, 2.46, k * 2.26])
+  const pools = locations.map(([x, y, z]) => new T.Vector3(x - 9.6, y, z).applyMatrix4(b.root.matrix))
+  const dim = () => {
+    if (lampOwner !== b.root) return
+    for (const lamp of lamps) lamp.intensity = 0
+    lampOwner = null
+  }
   chunk.extras.push((s) => {
-    if (chunk.parent && lamp.parent !== chunk.parent) chunk.parent.add(lamp)
     const dist = Math.abs(s - d)
-    if (dist < 145) {
-      lampOwner = b.root
-      lamp.position.copy(pos).add(chunk.position)
-      lamp.intensity = (gas ? 56 : 17) * smooth((145 - dist) / 55)
-    } else if (lampOwner === b.root) lamp.intensity = 0
+    if (dist >= 145) return dim()
+    lampOwner = b.root
+    lamps.forEach((lamp, i) => {
+      if (chunk.parent && lamp.parent !== chunk.parent) chunk.parent.add(lamp)
+      if (pools[i]) lamp.position.copy(pools[i]).add(chunk.position)
+      const power = gas ? (i < 4 ? 61 : 36) : (i < 3 ? 5.8 : 0)
+      lamp.intensity = power * (1 - 0.94 * uni.daylight.value) * smooth((145 - dist) / 55)
+    })
   })
-  chunk.disposeActions.push(() => {
-    if (lampOwner === b.root) {
-      lamp.intensity = 0
-      lampOwner = null
-    }
-  })
+  chunk.disposeActions.push(dim)
 }
 
 function pylon(chunk: Chunk, r: Route, f: Stop, logo: number) {
-  const gas = f.kind === 'fuel',
-    x = gas ? 17.33 : 18.9,
-    b = builder(chunk, r, f.d - 18, x)
-  const { block, cylinder, panel, shadow } = b,
-    y = gas ? 5.89 : 4.48,
-    width = gas ? 4.21 : 3.86
+  const x = 18.9, y = 4.48, width = 3.86
+  const b = builder(chunk, r, f.d - 18, x)
+  const { shadow, cylinder, block, panel } = b
   shadow(x, 0, 3.54, 1.87)
-  if (gas) {
-    cylinder(x, 2.51, 0, 0.371, 5.1, metal, 0)
-    cylinder(x, 0.29, 0, 0.772, 0.673, stone)
-    block(x, 3.66, 0, 3.129, 1.64, 0.307, metal)
-    panel(25, x, 3.66, 0.163, 2.982, 1.51)
-  } else {
-    for (const k of [-1, 1]) {
-      block(x + 1.6 * k, 1.927, 0, 0.25, 4.27, 0.291, trim)
-      block(x + 1.6 * k, 0.264, 0, 0.414, 0.74, 0.418, stone)
-    }
+  b.solid(x, 0, 1.26)
+  for (const k of [-1, 1]) {
+    block(x + 1.6 * k, 1.927, 0, 0.25, 4.27, 0.291, trim)
+    block(x + 1.6 * k, 0.264, 0, 0.414, 0.74, 0.418, stone)
   }
   block(x, y, 0, width + 0.197, 2.123, 0.352, metal)
   panel(logo, x, y, 0.184, width, 1.918)
-  if (!gas) {
-    block(x, y + 1.155, 0, width + 0.467, 0.199, 0.756, trim)
-    for (const k of [-1, 0, 1]) {
-      block(x + 1.37 * k, y + 1.19, 0.334, 0.056, 0.087, 0.731, metal, 2)
-      cylinder(x + 1.37 * k, y + 1.083, 0.647, 0.229, 0.127, metal)
-      cylinder(x + 1.37 * k, y + 1.021, 0.647, 0.188, 0.025, 0xffd798, 1)
-    }
+  block(x, y + 1.155, 0, width + 0.467, 0.199, 0.756, trim)
+  for (const k of [-1, 0, 1]) {
+    block(x + 1.37 * k, y + 1.19, 0.334, 0.056, 0.087, 0.731, metal, 2)
+    cylinder(x + 1.37 * k, y + 1.083, 0.647, 0.229, 0.127, metal)
+    cylinder(x + 1.37 * k, y + 1.021, 0.647, 0.188, 0.025, 0xffd798, 1)
   }
   b.finish()
 }
@@ -516,6 +493,7 @@ export function stopSite(chunk: Chunk, r: Route, f: Stop) {
   const board = builder(chunk, r, d - (ford ? 154 : 82), u)
   for (const k of [-1, 1]) {
     const x=u+k*.893
+    board.solid(x, 0, 0.84)
     board.cylinder(x,1.36,-.093,.093,3.04,metal,0)
     board.cylinder(x,.07,-.093,.132,.188,stone,0)
     for (const y of [2.02,2.77]) board.cylinder(x,y,-.093,.116,.048,stone)
@@ -544,30 +522,56 @@ export function stopSite(chunk: Chunk, r: Route, f: Stop) {
     })
     return
   }
-  apron(chunk, r, f)
   const site = builder(chunk, r, d, 9.6),
     { block, shadow } = site
+  const parking = gas ? 26.1 : 20.31
   for (let k = 0; k < 5; k++) {
     const z = 10.4 + k * 3.14
-    block(20.64, 0.037, z, 5.37, 0.024, 0.092, ivory)
-    if (k < 4) block(23.03, 0.115, z + 1.57, 0.196, 0.146, 1.62, stone, 2)
+    block(parking + 0.33, 0.037, z, 5.37, 0.024, 0.092, ivory)
+    if (k < 4) block(parking + 2.72, 0.115, z + 1.57, 0.196, 0.146, 1.62, stone, 2)
   }
-  if (coffee || gas) {
+  // Offset the parked wagon from the wheel stop. Leave the service lanes open.
+  const bay = 15.11
+  const turn = (coffee ? -1 : 1) * Math.PI / 2
+  const parked = wagon(brand)
+  parked.position.set(parking - 9.6, 0.026, bay)
+  parked.rotation.y = turn
+  site.root.add(parked)
+  for (const dx of [-1.46, 0, 1.46]) {
+    site.solid(parking + dx, bay, 1.85)
+    if (dx) for (const t of [-1, 1]) shadow(parking + dx, bay + t * 0.84, 1.17, 0.8)
+  }
+  if (coffee || gas) siteLamp(chunk, site, f)
+  if (coffee) {
     pylon(chunk, r, f, logo)
-    cabin(site, coffee ? 16.61 : 22.74, coffee ? 6.28 : 7.92, coffee ? 7.84 : 14.42, brand, kind)
-    siteLamp(chunk, site, d, gas)
-    if (gas) {
-      fuelIsland(site, brand)
-      // Loosely spaced cabins follow the curving opposite verge independently.
-      for (const [j, offset] of [-53, -22, 16, 54].entries()) {
-        const x = -19 - (j % 2) * 4.5,
-          house = builder(chunk, r, d + offset, x)
-        cabin(house, x, 7.53 + j * 0.42, 9 + (j % 3), (brand + j) % 3, 'home')
-        const { block } = house
-        for (let i = -3; i <= 3; i++) block(x + 7.82, 0.48, i * 2.7, 0.128, 1.42, 0.151, trim, 2)
-        for (const y of [0.443, 0.94]) block(x + 7.82, y, 0, 0.091, 0.149, 16.56, trim, 2)
-        house.finish()
-      }
+    driveThru(site, 16.61, 6.28, 7.84, brand)
+  }
+  if (gas) {
+    const layout = forecourts[brand]
+    const station = architecture(layout.name)
+    station.position.x = -9.6
+    site.root.add(station)
+    site.solid(12, 24, 1.35)
+    shadow(12, 24, 2.46, 2.25)
+    shadow(35, -1, 16, 36)
+    for (const [x, z] of layout.pumps) {
+      shadow(x, z - 0.55, 4.76, 8.96)
+      shadow(x, z - 0.55, 2.78, 5.42)
+    }
+    const names = ['Lodge', 'Studio', 'Pines', 'Suites', 'Cottage']
+    const widths = [24.5, 14, 14, 24, 10.5]
+    for (const [j, offset] of [-53, -18, 19, 54].entries()) {
+      const idx = (brand + j + Math.abs(f.id - 1)) % names.length
+      const x = idx % 2 ? -26 : -21 - (j % 2) * 2
+      const house = builder(chunk, r, d + offset, x)
+      const model = architecture(names[idx])
+      model.rotation.y = Math.PI / 2
+      house.root.add(model)
+      const half = widths[idx] / 2
+      house.shadow(x + 1, 0, 18, widths[idx] + 8)
+      for (let z = -half + 1; z < half + 1; z += 2)
+        for (const dx of [-3, 0, 3, 5]) house.solid(x + dx, z, 2.02)
+      house.finish()
     }
   }
   if (!gas) {
@@ -575,6 +579,7 @@ export function stopSite(chunk: Chunk, r: Route, f: Stop) {
       const z = coffee ? -10.54 + i * 3.78 : i * 7.11,
         x = coffee ? 18.56 : 17.44
       shadow(x, z, 3.65, 3.23)
+      site.solid(x, z, 2.04)
       for (let j = -2; j <= 2; j++) block(x, 0.791, z + j * 0.205, 2.18, 0.083, 0.194, trim)
       for (const sign of [-1, 1]) {
         block(x, 0.475, z + sign * 0.91, 2.18, 0.092, 0.375, trim)
@@ -589,7 +594,8 @@ export function stopSite(chunk: Chunk, r: Route, f: Stop) {
 
 export function roadSign(chunk: Chunk, r: Route, s: number) {
   const x = 5.86,
-    { block, panel, cylinder, shadow, finish } = builder(chunk, r, s, x)
+    { block, panel, cylinder, shadow, solid, finish } = builder(chunk, r, s, x)
+  solid(x, 0, 0.89)
   cylinder(x,1.392,-.072,.078,3.029,stone,0)
   cylinder(x,.104,-.072,.118,.24,metal,0)
   for (const y of [2.16,2.74]) cylinder(x,y,-.072,.103,.057,metal)

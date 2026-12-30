@@ -68,6 +68,7 @@ def material(name, color='ffffff', texture=None, period=3, rough=.54, metal=0, e
         link(nm.outputs[0],p['Normal'])
     return name
 
+asphalt=material('Lot asphalt','686663',rough=.79)
 leaves=material('Arborvitae',texture='twig',rough=.79)
 stock=material('Warm interior','ffbe69',rough=.86,emission=.13)
 ceiling=material('Soffit','cbc7ba',rough=.98)
@@ -626,7 +627,7 @@ def plaza(w,bays):
         x=j*3.27
         box(x,.063,10.28,1.836,.202,.228,concrete,bevel=.072)
         box(x+1.635,.021,11.258,.11,.015,5.374,paint,white)
-    box(0,-.056,11.07,w+3,.129,7.912,metal,'494846')
+    box(0,-.056,11.07,w+3,.129,7.912,asphalt)
     finish('Inclined roof • colonnade • parking')
 
 sites=[shell_station(i,name) for i,name in enumerate(['Mesa','Cascade','Camas'])]

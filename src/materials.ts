@@ -34,6 +34,9 @@ noise.minFilter = T.LinearMipMapLinearFilter
 noise.generateMipmaps = noise.needsUpdate = true
 
 export const uni = {
+  sitePose: { value: new T.Vector4() },
+  siteKind: { value: 0 },
+  secondIsland: { value: new T.Vector2() },
   mist: { value: new T.Vector3(0.58, 0.68, 0.72) },
   sky: { value: new T.Vector3(0.26, 0.39, 0.49) },
   daylight: { value: 0.75 },
@@ -43,6 +46,7 @@ export const uni = {
   clock: { value: 0 },
   cloud: { value: 0.87 },
   lightOn: { value: 1 },
+  vehicle: { value: new T.Vector3() },
   head: { value: new T.Vector3() },
   ahead: { value: new T.Vector3() },
   sunlight: { value: new T.Vector3() },

@@ -13,10 +13,10 @@ export function distant(seed: number, id: number) {
   const vertices = new Float32Array((L / 16 + 1) * cross.length * 5)
   let k = 0
   for (let i = 0; i <= L; i += 16) {
-    const s = begin + i, f = route.near(s), x = route.x(s)
+    const s = begin + i, f = route.near(s), x = route.x(s), span = route.crossing(s, f)
     for (const u of cross) {
       vertices[k++] = x + u
-      vertices[k++] = route.height(s, u, f) - 0.078
+      vertices[k++] = route.terrainHeight(s, u, f, span) - 0.078
       vertices[k++] = begin - s
       vertices[k++] = u
       vertices[k++] = (begin % 9216) + i
@@ -48,33 +48,50 @@ export function generate(seed: number, id: number, density: number) {
       f = route.near(s),
       d = Math.abs(s - f.d),
       y = route.y(s)
+    const span = route.crossing(s, f)
     const ford = f.kind === 'ford'
-    const road = route.branch(s, f),
-      w = ford ? 2.45 : 3.3
     if (i < L && s <= f.d && s + 2 > f.d) stops.push(f)
     if (i % 4 === 0) {
       for (const u of cross) {
-        const h = route.height(s, u, f)
+        const h = route.terrainHeight(s, u, f, span)
         point(ground, s, u, h - 0.078)
       }
-      const basin = f.kind === 'rest' || ford
-      const fade = basin ? smooth((197 - d) / 37) : 0
-      const level = f.kind === 'rest' ? route.y(f.d) : y
-      for (const u of [6, 85]) point(water, s, -f.side * u, level - 75 + fade * 73.88)
+      // Emit independent 4 m quads only in wet intervals. Never connect
+      // separated basins or create any geometry beneath the dry roadway.
+      if (i < L) {
+        const river = span && Math.abs(s + 2 - span.center) < span.half * 0.55
+        const lakeside = (f.kind === 'rest' || ford) && Math.abs(s + 2 - f.d) < 170
+        if (river || lakeside) {
+          for (const row of [s, s + 4]) {
+            if (river) {
+              for (const u of [-258, 258]) point(water, row, u, span.water)
+            } else {
+              const lake = f.kind === 'rest'
+              const level = route.y(lake ? f.d : row) - 1.12
+              const center = lake ? 45 : 23 + 5 * Math.sin(row / 25 + route.a)
+              const width = lake ? 39 : 13 + 3 * Math.sin(row / 16)
+              for (const u of [center - width, center + width])
+                point(water, row, -f.side * u, level)
+            }
+          }
+        }
+      }
     }
     for (const u of [-EDGE, 0, EDGE]) point(street, s, u, y - (0.018 * Math.abs(u)) / EDGE)
-    for (const k of [-1, 0, 1]) {
-      const u = f.side * (road + w * k)
-      const h = route.height(s, u, f) - 0.016 + smooth(road / 2) * 0.048
-      point(side, s, u, h)
+    const { inner, outer } = route.bounds(s, f)
+    for (const offset of [inner, (inner + outer) / 2, outer]) {
+      const u = f.side * offset
+      // The seam touches the crown exactly, with no overlapping asphalt.
+      const rise = smooth((offset - EDGE) / 1.35)
+      point(side, s, u, route.height(s, u, f) - 0.018 + 0.042 * rise)
     }
     if (i === L) break
-    if (s % 20 === 0)
+    if (!span && s % 20 === 0)
       for (const sign of [-1, 1]) {
         if (sign === f.side && d < (ford ? 156 : 85)) continue
         posts.push([route.x(s) + sign * 5, route.y(s), -i, 1, sign, 0])
       }
-    if (s % 48 === 0) {
+    if (s % 48 === 0 && !route.onDeck(s)) {
       const u = poleOffset(route, s)
       poles.push([route.x(s) + u, route.height(s, u), -i, 1, s, 0])
     }
@@ -130,13 +147,18 @@ export function generate(seed: number, id: number, density: number) {
   // to the driveways, but leave the pavement, signs and parking lots clear.
   const allowed = (u: number, s: number, f: Stop, pad: number) => {
     const d = Math.abs(f.d - s)
+    const span = route.crossing(s, f)
+    if (span && (Math.abs(u) < 11 || (Math.abs(u) < 260 && Math.abs(span.center - s) < span.half * 0.53))) return false
+    if (f.kind === 'fuel' && u > 0 && u < 56 + pad && d < 56 + pad) return false
     if (Math.abs(u) < 5.35 + pad || route.basin(s, u, f) > 0.012) return false
     if (u * f.side > 0) {
       if (Math.abs(u * f.side - route.branch(s, f)) < 3.5 + pad) return false
+      const { inner, outer } = route.bounds(s, f)
+      if (Math.abs(u) > inner - pad && Math.abs(u) < outer + pad) return false
       if (f.kind !== 'ford' && Math.abs(u) < 34 + pad && d < 33 + pad) return false
       if (pad > 1 && Math.abs(u) < 17 && d < (f.kind === 'ford' ? 159 : 87)) return false
     }
-    if (f.kind === 'fuel' && u < -10 + pad && u > -36 - pad && d < 94 + pad) return false
+    if (f.kind === 'fuel' && u < -6 + pad && u > -43 - pad && d < 103 + pad) return false
     if (pad > 1 && u < 0 && Math.abs(u - poleOffset(route, s)) < pad + 1.3) return false
     return true
   }

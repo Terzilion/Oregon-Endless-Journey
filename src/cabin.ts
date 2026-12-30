@@ -126,7 +126,7 @@ export class Cabin {
     cup.visible = !!p.cup
     wheel.rotation.z = approach(
       wheel.rotation.z,
-      -drive.steer * 0.91 + drive.bank * 6 - (drive.heading - drive.route.slope(p.s)) * 0.54,
+      -drive.steer * 0.91 + drive.bank * 6,
       7,
       dt
     )
@@ -150,7 +150,7 @@ export class Cabin {
     }
     this.mirrorTime += dt
     for (const mesh of this.interior.mirrors) mesh.material = mirrors ? reflection : smoked
-    if (mirrors && this.mirrorTime >= 1 / (drive.p.v > 0.1 ? 20 : 6)) {
+    if (mirrors && this.mirrorTime >= 1 / (Math.abs(drive.p.v) > 0.1 ? 20 : 6)) {
       world.rearView(this.rear, drive.heading)
       this.mirrorTime = 0
     }

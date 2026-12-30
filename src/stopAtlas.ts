@@ -2,15 +2,17 @@ import * as T from 'three'
 import { random } from './route'
 
 export const cafes = ['TIMBER CUP', 'ALDER & FIR', 'MOSS COFFEE']
-export const stations = ['WESTLINE', 'RIDGE FUEL', 'SUNDOWN']
+export const stations = ['SHELL MESA', 'SHELL CASCADE', 'SHELL CAMAS']
 const ink = '#161e1c',
   cream = '#fff1cf'
-const colors = ['#184133', '#642e20', '#4a3926', '#0b534e', '#852921', '#533020']
+const colors = ['#184133', '#642e20', '#4a3926', '#094943', '#872818', '#102f45']
 
+export const atlasRows = 10
 // A single mipmapped atlas for every district. Tile 31 is reserved for plain lights.
 export function signAtlas() {
   const c = document.createElement('canvas')
-  c.width = c.height = 1536
+  c.width = 1536
+  c.height = atlasRows * 192
   const g = c.getContext('2d')!,
     rand = random(315)
   const tile = (id: number, bg: string) => {
@@ -23,7 +25,7 @@ export function signAtlas() {
   }
   function text(s: string, y: number, size: number, color = cream, x = 192, w = 344, font = 'bold Arial') {
     g.fillStyle = color
-    const n = font.indexOf(' ')
+    const n = font.lastIndexOf(' ')
     g.font = font.slice(0, n) + ' ' + size + 'px ' + font.slice(n + 1)
     g.fillText(s, x, y, w)
   }
@@ -180,7 +182,7 @@ export function signAtlas() {
     text(['87', '89', '91'][i], 41 + i * 54, 46, '#ff9e59', 291, 135, 'bold monospace')
   }
   for (let j = 0; j < 3; j++) {
-    tile(26 + j, '#233330')
+    tile(26 + j, '#202b30')
     g.scale(2, 1)
     text(String(j + 1), 103, 158, cream, 96, 146)
   }
@@ -190,6 +192,41 @@ export function signAtlas() {
   tile(30, '#1b3733')
   text('MINI MART', 87, 65)
   text('O P E N    D A I L Y', 147, 24)
+  // Distinct silhouettes on the canopy, including at a grazing angle.
+  for (const [i, name] of stations.entries()) {
+    tile(32 + i, ink)
+    g.clearRect(0, 0, 384, 192)
+    g.save()
+    g.scale(1, 2.72)
+    g.beginPath()
+    g.roundRect(9, 3, 366, 64, 30)
+    g.fillStyle = '#fff3d4'
+    g.fill()
+    g.beginPath()
+    g.roundRect(12, 6, 360, 58, 28)
+    g.fillStyle = colors[3 + i]
+    g.fill()
+    g.beginPath()
+    g.arc(51, 35, 23, 0, Math.PI * 2)
+    g.fillStyle = '#ffb72e'
+    g.fill()
+    g.clip()
+    rect(28, 32, 46, 26, '#ec5523')
+    for (let y = 33; y < 57; y += 6) rect(28, y, 46, 2, colors[3 + i])
+    g.restore()
+    g.save()
+    g.scale(1, 2.72)
+    text(name, 37, 46, cream, 216, 259, 'italic 900 Arial')
+    g.restore()
+  }
+  for (let i = 0; i < 3; i++) {
+    tile(35 + i, ['#ffb835', '#e86e24', '#357870'][i])
+    text(['87', '89', '91'][i], 75, 118, i === 2 ? cream : ink)
+    text(['REGULAR', 'PLUS', 'PREMIUM'][i], 154, 32, i === 2 ? cream : ink)
+  }
+  tile(38, '#ece6cf')
+  g.scale(1, 2.5)
+  text('❄   I C E   ❄', 43, 61, '#17588e', 192, 324, 'italic bold Arial')
   tile(31, '#ffffff')
   const map = new T.CanvasTexture(c)
   map.colorSpace = T.SRGBColorSpace

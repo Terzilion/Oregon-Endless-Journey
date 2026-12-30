@@ -150,11 +150,12 @@ export class Sound {
           t,
           0.07
         )
-    const mph = p.v / 29,
-      stop = Math.max(0, 1 - p.v * 0.2),
+    const speed = Math.abs(p.v),
+      mph = speed / 29,
+      stop = Math.max(0, 1 - speed * 0.2),
       rain = p.rain
     this.engine.forEach((v, i) =>
-      v.frequency.setTargetAtTime((37 + mph * 71 + Math.sin(p.v * 0.96) * 6) * (i + 1), t, 0.12)
+      v.frequency.setTargetAtTime((37 + mph * 71 + Math.sin(speed * 0.96) * 6) * (i + 1), t, 0.12)
     )
     set('Engine', 0.26 + mph * 0.18)
     set('Tires', (0.12 + p.wet * 0.23) * mph)

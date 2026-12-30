@@ -131,7 +131,8 @@ const foliageVertex = `
 const air = `
   vec3 atmosphere(vec3 rgb,vec3 p){
     vec3 v=p-cameraPosition;
-    return mix(rgb,fogColor(v),fogg(v));
+    // Match soil.glsl on distant ridges so trees never turn white against the slope.
+    return mix(rgb,fogColor(v),max(airDepth(v),smoothstep(.72*horizon,horizon,length(v))));
   }
 `
 function foliage(kind: string, map: T.Texture) {

@@ -28,7 +28,6 @@ test('Positions of all strip boundaries coincide after origin shifts', () => {
       ['ground', a.width],
       ['street', 3],
       ['side', 3],
-      ['water', 2],
     ]) {
       const last = a[name].slice(-n * 5),
         first = b[name]
@@ -138,4 +137,50 @@ test('Long run crosses many shifts and climate transitions without invalid value
   assert.ok(p.cycle > 10)
   assert.ok([p.s, p.u, p.v, p.time, p.fog, car.bank, car.heading].every(Number.isFinite))
   assert.ok(p.time >= 0 && p.time < 24)
+})
+
+test('Dry chunks contain no water and wet seams have no submerged filler', () => {
+  const r = new Route(1970)
+  assert.equal(generate(1970, 0, 0.1).water.length, 0)
+  let seams = 0
+  let last
+  for (let id = 0; id < 26; id++) {
+    const { water } = generate(1970, id, 0.1)
+    assert.equal(water.length % 20, 0)
+    for (let j = 0; j < water.length; j += 20) {
+      const s = id * L - water[j + 2]
+      assert.equal(water[j + 12], water[j + 2] - 4)
+      const span = r.crossing(s + 2)
+      const f = r.near(s + 2)
+      assert.ok(span || (['rest', 'ford'].includes(f.kind) && Math.abs(s + 2 - f.d) < 170))
+      for (let k = j; k < j + 20; k += 5) {
+        const row = id * L - water[k + 2]
+        const y = span ? span.water : r.y(f.kind === 'rest' ? f.d : row) - 1.12
+        assert.equal(water[k + 1], Math.fround(y))
+      }
+      if (j === 0 && last && last[2] === -L && water[2] === 0) {
+        for (const k of [0, 1, 3, 5, 6, 8]) assert.equal(last[k], water[k])
+        seams++
+      }
+    }
+    last = water.length ? water.slice(-10) : null
+  }
+  assert.ok(seams >= 2)
+})
+
+test('Bridge approaches stay level with the road and do not spawn poles in the channel', () => {
+  const r = new Route(1970)
+  assert.equal(r.crossing(0), null)
+  for (const center of [592, 1216]) {
+    const span = r.crossing(center)
+    assert.equal(span.steel, center === 592)
+    assert.equal(r.terrainHeight(center - span.half, 0, r.near(center - span.half), span), r.y(center - span.half))
+    assert.ok(r.terrainHeight(center, 0, r.near(center), span) < span.water)
+    for (let id = Math.floor((center - span.half) / L); id <= Math.floor((center + span.half) / L); id++) {
+      const c = generate(1970, id, 0.6)
+      for (const inst of [...c.poles, ...c.posts]) assert.ok(!r.onDeck(id * L - inst[2]))
+      for (let i = 0; i < c.street.length; i += 15)
+        assert.equal(c.street[i + 6], Math.fround(r.y(id * L - c.street[i + 2])))
+    }
+  }
 })

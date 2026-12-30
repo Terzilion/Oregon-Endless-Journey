@@ -1,4 +1,9 @@
 uniform mat4 matrixRef;
+#if KIND == 2
+  uniform vec4 sitePose;
+  uniform float siteKind;
+  uniform vec2 secondIsland;
+#endif
 uniform sampler2D reflection;
 #if KIND != 3
   uniform sampler2D asphaltBase,asphaltN,asphaltP,gravelBase,gravelN,gravelP;
@@ -80,6 +85,48 @@ void main(){
       white=stripe(x-3.86,.084);
       edgeRubble=smoothstep(4.12,4.52,x+.36*(stain-.46)+.11*(grit-.5));
       flood=pond*(1.-smoothstep(13.,31.,abs(wp.z-wash)+stain*5.));
+    #endif
+    #if KIND == 2
+      // Project markings onto both the curved slip lane and the apron.
+      // Both surfaces share a frame with the service building and pumps.
+      vec2 rel=wp.xz-sitePose.xy;
+      vec2 lot=vec2(dot(rel,sitePose.zw),dot(rel,vec2(-sitePose.w,sitePose.z)))+vec2(9.6,0.);
+      if(siteKind>.5 && abs(lot.y)<24. && lot.x>5.5 && lot.x<36.){
+        bool gas=siteKind<1.5;
+        float z=abs(lot.y), lane=abs(lot.x-9.6);
+        float grime=.15*stain+.18*grit;
+        float track=1.-smoothstep(.09,.49,abs(lane-.81)+grime*.36);
+        if(gas){
+          vec2 island=lot.x<(12.+secondIsland.x)*.5?vec2(12.,0.):secondIsland;
+          vec2 bay=abs(lot-island+vec2(0.,.55));
+          z=bay.y;
+          float pad=(1.-smoothstep(4.44,4.52,bay.x))*(1.-smoothstep(10.43,10.52,z));
+          // Expansion joints, tire paths and irregular oil stains in the concrete.
+          vec2 joint=abs(fract((lot-vec2(12.,0.))/vec2(3.,3.13)+.5)-.5);
+          float seam=max(stripe(joint.x,.004),stripe(joint.y,.004));
+          float oil=1.-smoothstep(.31,.81,abs(bay.x-2.37)+.46*(washes-.51)+grime);
+          float rubber=1.-smoothstep(.11,.42,abs(abs(bay.x-2.37)-.81)+grime*.38);
+          vec3 cement=vec3(.39,.385,.354)*(.6+.31*grit+.18*stain)*(.76+.24*aggregate);
+          cement*=1.-.33*seam-.36*oil-.14*rubber;
+          asphalt=mix(asphalt,cement,pad*.81);
+          float rail=stripe(bay.x-1.08,.044)*(1.-smoothstep(9.32,9.38,z));
+          float hatch=stripe(fract((lot.x+lot.y)*1.58)-.5,.083)*step(bay.x,1.08)*step(8.7,z)*step(z,9.32);
+          yellow=max(rail,hatch);
+          white=stripe(bay.x-4.1,.048)*step(z,10.47);
+          lane=abs(bay.x-2.37);
+        }
+        // Tapered arrows at the entrance and departure, worn through in places.
+        float arrowZ=lot.y-sign(lot.y)*13.4;
+        float headWidth=.62*(arrowZ+1.24);
+        float arrow=max(stripe(lane,.125)*step(-.4,arrowZ)*step(arrowZ,1.24),
+          stripe(lane,clamp(headWidth,0.,.61))*step(-1.24,arrowZ)*step(arrowZ,-.31));
+        white=max(white,arrow*.87);
+        asphalt*=1.-track*.16;
+        z=abs(lot.y);
+        float wall=gas ? 30.75 : 12.84;
+        float contact=(1.-smoothstep(.0,1.34,abs(lot.x-wall)))*(1.-smoothstep(gas?11.:4.,gas?12.5:5.,z));
+        asphalt*=1.-.56*contact;
+      }
     #endif
     if(edgeRubble>0.){
       asphalt=mix(asphalt,texture2D(gravelBase,q/3.).rgb*.57,edgeRubble);

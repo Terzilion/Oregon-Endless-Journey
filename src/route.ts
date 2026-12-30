@@ -28,7 +28,52 @@ export interface Stop {
   brand: number
   side: number
 }
+export interface Crossing {
+  id: number
+  center: number
+  half: number
+  depth: number
+  water: number
+  steel: boolean
+}
+
 export class Route {
+  private gap?: { id: number; span: Crossing | null }
+  // Both ends of a crossing are on 4 m terrain rows. The gap, not the
+  // currently loaded chunk, decides its dimensions and its river level.
+  crossing(s: number, f = this.near(s)): Crossing | null {
+    if (Math.abs(s - f.d) < 112) return null
+    const id = s < f.d ? f.id - 1 : f.id
+    if (this.gap?.id !== id) {
+      const a = this.stop(id), b = this.stop(id + 1)
+      const n = this.seed + id * 983
+      const center = 16 * Math.round((a.d + b.d) / 32)
+      const half = 32 + 8 * Math.floor(hash(n + 68) * 3)
+      const clear = (stop: Stop) => Math.abs(center - stop.d) - half >
+        (stop.kind === 'rest' || stop.kind === 'ford' ? 196 : 132)
+      const depth = 9 + 7 * hash(n + 382)
+      this.gap = { id, span: (id === 0 || (id !== -1 && hash(n + 287) < 0.41)) && clear(a) && clear(b)
+        ? { id, center, half, depth, water: this.y(center) - depth, steel: hash(n + 44) < 0.5 }
+        : null }
+    }
+    const span = this.gap.span
+    return span && Math.abs(s - span.center) <= span.half + 12 ? span : null
+  }
+  onDeck(s: number) {
+    const span = this.crossing(s)
+    return span && Math.abs(s - span.center) <= span.half
+  }
+  terrainHeight(s: number, u: number, f: Stop, span: Crossing | null) {
+    const natural = this.height(s, u, f)
+    if (!span) return natural
+    const bank = abs(s - span.center) / span.half
+    const narrowing = smooth((abs(u) - 145) / 95)
+    const edge = span.water + 1.8
+    const shore = mix(natural, Math.max(natural, edge), narrowing * smooth((1 - bank) / 0.3))
+    const carve = smooth((1 - bank) / 0.68) * (1 - narrowing)
+    const bottom = span.water - 3.1 + 0.35 * sin(u / 4) + 0.18 * cos(s / 2)
+    return mix(shore, Math.min(shore, bottom), carve)
+  }
   a: number
   b: number
   c: number
@@ -72,9 +117,9 @@ export class Route {
     const f = this.near(s),
       d = abs(f.d - s)
     // Level the service apron without a discontinuity at the edge of a district.
-    const apron = smooth((173 - d) / 145)
+    const apron = smooth((173 - d) / (f.kind === 'fuel' ? 100 : 145))
     const dip = f.kind === 'ford' ? 2.1 * smooth((156 - d) / 132) : 0
-    return mix(this.grade(s), this.grade(f.d), apron * 0.86) - dip
+    return mix(this.grade(s), this.grade(f.d), apron * (f.kind === 'fuel' ? 1 : 0.86)) - dip
   }
   stop(id: number): Stop {
     const n = this.seed + id * 1977
@@ -101,7 +146,9 @@ export class Route {
       id,
       d: Math.floor(260 + id * 625 + (hash(n) - 0.5) * 196),
       kind,
-      brand: Math.floor(hash(n + 58) * 3),
+      brand: kind === 'fuel'
+        ? mod(2 * district - 1 + (k === 4 ? 1 : 0) + Math.floor(hash(this.seed + 58) * 3), 3)
+        : Math.floor(hash(n + 58) * 3),
       side: kind === 'ford' && hash(n + 3) < 0.5 ? -1 : 1,
     }
   }
@@ -123,6 +170,16 @@ export class Route {
     const ford = f.kind === 'ford'
     return (ford ? 16 : 9.6) * smooth(((ford ? 139 : 68) - abs(s - f.d)) / (ford ? 96 : 47))
   }
+  // One outer strip, from the merge to the full lot. Same boundary rule
+  // as the road grid in codex/oregon-road-realism, with a larger fuel apron.
+  bounds(s: number, f = this.near(s)) {
+    const b = this.branch(s, f)
+    const half = f.kind === 'ford' ? 2.45 : 3.3
+    const d = abs(s - f.d)
+    const lot = f.kind === 'ford' ? 0 : f.kind === 'fuel'
+      ? 48 * smooth((47 - d) / 12) : 29 * smooth((35 - d) / 9)
+    return { inner: Math.max(EDGE, b - half), outer: Math.max(EDGE, b + half, lot) }
+  }
   height(s: number, u: number, f = this.near(s)) {
     const r = abs(u),
       w = u * f.side,
@@ -131,9 +188,9 @@ export class Route {
     const ramp = ford ? smooth((r - 5) / 10) * smooth((149 - delta) / 88) : 0
     const flat =
       w > 0
-        ? smooth(((ford ? 179 : 99) - delta) / 30) * (ford ? 20 : 35)
+        ? smooth(((ford ? 179 : 99) - delta) / 30) * (ford ? 20 : f.kind === 'fuel' ? 54 : 35)
         : f.kind === 'fuel'
-          ? smooth((128 - delta) / 40) * 31
+          ? smooth((146 - delta) / 44) * 39
           : 0
     let h = r > 5 + flat ? relief(s, u, flat, this.land(s)) : 0
     const road = this.y(s)
@@ -148,6 +205,10 @@ export class Route {
     const water = this.basin(s, u, f)
     const bed = (f.kind === 'rest' && water > 0 ? this.y(f.d) - road : 0) - 2.35 + sin(u * 0.52) * 0.25
     return road + ramp * 1.35 + mix(h, bed, water)
+  }
+  hasRail(s: number) {
+    const f = this.near(s)
+    return this.basin(s, -23 * f.side, f) > 0.04 || this.basin(s, -44 * f.side, f) > 0.2
   }
   basin(s: number, u: number, f = this.near(s)) {
     if (f.kind !== 'rest' && f.kind !== 'ford') return 0

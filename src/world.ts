@@ -1,3 +1,4 @@
+import { forecourts } from './forecourts'
 import * as T from 'three'
 import WorkerURL from './worker?worker&inline'
 import { Route, L, clamp } from './route'
@@ -5,7 +6,9 @@ import { poleOffset, type Data, type distant } from './generate'
 import { dome, illuminate, ground, street, side, water, uni, rock, tile } from './materials'
 import { plantForest } from './forest'
 import { model } from './models'
+import { wagon, runningLights } from './wagon'
 import { talus } from './rocks'
+import { buildBridge } from './bridge'
 import { roadSign, stopSite } from './stops'
 
 const up = new T.Vector3(0, 1, 0),
@@ -90,7 +93,7 @@ function strip(points: Float32Array, width: number, material: T.Material, parent
   g.setAttribute('position', new T.InterleavedBufferAttribute(buf, 3, 0))
   g.setAttribute('uv', new T.InterleavedBufferAttribute(buf, 2, 3))
   for (let i = width; i < points.length / 5; i++)
-    if (i % width !== 0) {
+    if (i % width !== 0 && (material !== water || i % 4 === 3)) {
       indices.push(i - width - 1, i - width, i - 1, i, i - 1, i - width)
     }
   g.setIndex(indices)
@@ -105,6 +108,7 @@ export class Chunk extends T.Group {
   near = new T.Group()
   mirrors: T.Mesh[] = []
   idNum = 0
+  solids: { x: number; s: number; radius: number }[] = []
   density = 0
   extras: ((s: number, flood: boolean) => void)[] = []
   disposeActions: (() => void)[] = []
@@ -115,10 +119,17 @@ export class Chunk extends T.Group {
     terrain.geometry.setAttribute('cover', new T.BufferAttribute(data.cover, 1))
     this.mirrors.push(
       strip(data.street, 3, street, this),
-      strip(data.side, 3, side, this),
-      strip(data.water, 2, water, this)
+      strip(data.side, 3, side, this)
     )
+    if (data.water.length) this.mirrors.push(strip(data.water, 2, water, this))
+    buildBridge(this, route)
     plantForest(this, data, route)
+    // Keep collision proxies only for solid objects in the streamed chunks.
+    for (const [x, , z, h] of data.trees)
+      this.solids.push({ x, s: data.id * L - z, radius: 0.8 + h * 0.011 })
+    for (const [x, , z, h] of data.rocks)
+      if (h > 0.54) this.solids.push({ x, s: data.id * L - z, radius: 0.75 + h * 0.53 })
+    for (const [x, , , , s] of data.poles) this.solids.push({ x, s, radius: 1 })
     for (let i = 0; i < stones.length; i++) {
       const list = data.rocks.filter((v) => Math.floor(v[4] * stones.length) === i)
       if (!list.length) continue
@@ -149,9 +160,11 @@ export class Chunk extends T.Group {
       feet.put(x, y - 0.05, z, 0.95, 1, 0.93)
       insulators.put(x, y, z, 1, 1, 1)
       for (const k of [-1.47, 0, 1.47]) {
-        const offset = poleOffset(route, s + 48)
-        const end = route.x(s + 48) + offset,
-          ey = route.height(s + 48, offset)
+        let run = 48
+        while (route.onDeck(s + run)) run += 48
+        const offset = poleOffset(route, s + run)
+        const end = route.x(s + run) + offset,
+          ey = route.height(s + run, offset)
         const saddle = k === 0 ? 8.91 : 8.5
         let a = new T.Vector3(x + k, y + saddle, z)
         for (let i = 1; i <= 8; i++) {
@@ -159,7 +172,7 @@ export class Chunk extends T.Group {
             b = new T.Vector3(
               x + (end - x) * t + k,
               y + (ey - y) * t + saddle - 3.7 * t * (1 - t),
-              z - t * 48
+              z - t * run
             )
           wires.line(a, b, 0.032)
           a = b
@@ -168,16 +181,12 @@ export class Chunk extends T.Group {
     }
     // Test the same profile across chunk borders so continuous rails never
     // receive a cap at a streaming seam.
-    const needsRail = (s: number) => {
-      const f = route.near(s)
-      return route.basin(s, -23 * f.side, f) > 0.04 || route.basin(s, -44 * f.side, f) > 0.2
-    }
     let rail: Batch | undefined, support: Batch | undefined, ends: Batch | undefined
-    let previous = needsRail(start - 4),
-      current = needsRail(start)
+    let previous = route.hasRail(start - 4),
+      current = route.hasRail(start)
     for (let i = 0; i < L; i += 4) {
       const s = start + i,
-        next = needsRail(s + 4)
+        next = route.hasRail(s + 4)
       if (current) {
         const { side } = route.near(s)
         const point = (a: number) =>
@@ -202,7 +211,7 @@ export class Chunk extends T.Group {
       current = next
     }
     for (const f of data.stops) stopSite(this, route, f)
-    if (data.id % 2 === 0 && Math.abs(route.near(start + 62).d - start - 62) > 175)
+    if (data.id % 2 === 0 && !route.crossing(start + 62) && Math.abs(route.near(start + 62).d - start - 62) > 175)
       roadSign(this, route, start + 62)
     this.traverse((m) => {
       if (m instanceof T.InstancedMesh) m.computeBoundingSphere()
@@ -217,6 +226,7 @@ export class Chunk extends T.Group {
     })
     for (const fn of this.disposeActions) fn()
     this.disposeActions.length = this.extras.length = this.mirrors.length = 0
+    this.solids.length = 0
     this.clear()
     this.near.clear()
     this.mid.clear()
@@ -271,7 +281,8 @@ export class World {
     this.scene.fog = this.fog
     illuminate(this.scene)
     r.shadowMap.autoUpdate = false
-    this.scene.add(dome, this.sun, this.sun.target, this.amb)
+    this.vehicle.add(this.lamps)
+    this.scene.add(this.vehicle, dome, this.sun, this.sun.target, this.amb)
     this.sun.shadow.camera.left = this.sun.shadow.camera.bottom = -40
     this.sun.shadow.camera.right = this.sun.shadow.camera.top = 40
     this.sun.shadow.camera.far = 190
@@ -352,10 +363,21 @@ export class World {
     this.active.delete(i)
   }
   fly: { x: number; y: number; s: number; yaw: number; pitch: number } | null = null
+  private vehicle = wagon()
+  private lamps = runningLights()
   flySpeed = 17
-  toggleFly() {
-    const { position: p, rotation: r } = this.camera
-    this.fly = this.fly ? null : { x: p.x, y: p.y, s: this.origin - p.z, yaw: r.y, pitch: r.x }
+  toggleFly(heading: number) {
+    if (this.fly) {
+      this.fly = null
+      return
+    }
+    const p = this.camera.position
+    const dx = Math.sin(heading), ds = Math.cos(heading)
+    this.fly = {
+      x: p.x - 6.3 * dx - 2.1 * ds, y: p.y + 1.44,
+      s: this.origin - p.z - 6.3 * ds + 2.1 * dx,
+      yaw: -heading - 0.34, pitch: -0.245,
+    }
   }
   moveFly(keys: Set<string>, dt: number) {
     const f = this.fly!
@@ -375,7 +397,7 @@ export class World {
   stream(s: number) {
     const t = performance.now(),
       center = Math.floor(s / L)
-    const behind = this.fly ? this.q.range : 2
+    const behind = this.fly || uni.ahead.value.z > -0.35 ? this.q.range : 2
     const inRange = (i: number) => i >= center - behind && i <= center + this.q.range
     for (const i of this.active.keys()) if (!inRange(i)) this.release(i)
     for (const id of [
@@ -427,6 +449,16 @@ export class World {
     }
     this.origin = center * L
     uni.phaseZ.value = this.origin % 9216
+    const site = this.route.near(s)
+    uni.siteKind.value = site.kind === 'fuel' ? 1 : site.kind === 'coffee' ? 2 : 0
+    if (site.kind === 'fuel') {
+      const [x, z] = forecourts[site.brand].pumps[3]
+      uni.secondIsland.value.set(x, z)
+    }
+    if (uni.siteKind.value) {
+      const yaw = -Math.atan(this.route.slope(site.d))
+      uni.sitePose.value.set(this.route.x(site.d) + 9.6, this.origin - site.d, Math.cos(yaw), -Math.sin(yaw))
+    }
     for (const [id, mesh] of this.ranges) mesh.position.z = this.origin - id * L
     for (const [i, c] of this.active) {
       c.position.z = this.origin - i * L
@@ -435,12 +467,24 @@ export class World {
       c.mid.visible = d < 215
       for (const tick of c.extras) tick(s, uni.pond.value > 0.72)
     }
-    return this.active.has(center) && this.active.has(center + 1)
+    return this.active.has(center) && this.active.has(center + (uni.ahead.value.z > 0 ? -1 : 1))
   }
-  rearView(target: T.WebGLRenderTarget, slope: number) {
+  blocked(x: number, s: number) {
+    // Road signs and houses can be attached to a neighbouring stop chunk.
+    for (let id = Math.floor((s - 84) / L); id <= Math.floor((s + 159) / L); id++) {
+      const chunk = this.active.get(id)
+      if (!chunk) continue
+      for (const item of chunk.solids) {
+        if (Math.abs(item.s - s) < item.radius && (item.x - x) ** 2 + (item.s - s) ** 2 < item.radius ** 2)
+          return true
+      }
+    }
+    return false
+  }
+  rearView(target: T.WebGLRenderTarget, heading: number) {
     const { rear, renderer: r, scene } = this
     rear.position.copy(this.camera.position)
-    rear.rotation.set(-0.057 - Math.asin(uni.ahead.value.y), Math.PI - Math.atan(slope), 0, 'YXZ')
+    rear.rotation.set(-0.057 - Math.asin(uni.ahead.value.y), Math.PI - heading, 0, 'YXZ')
     const prev = uni.reflectQ.value
     uni.reflectQ.value = 0
     // Fine branches and ground cover are subpixel in the mirror.
@@ -460,12 +504,24 @@ export class World {
     for (const mesh of this.ranges.values()) mesh.visible = true
     uni.reflectQ.value = prev
   }
-  render(s: number, u: number, slope: number, tilt: number, eye: T.PerspectiveCamera, dt: number) {
+  render(s: number, u: number, heading: number, tilt: number, eye: T.PerspectiveCamera, dt: number) {
     const { camera: cam, renderer: r, scene, route, mirror } = this
-    const y = this.fly ? route.y(this.fly.s) : route.height(s, u),
-      grade = (route.y(s + 5) - route.y(s - 5)) * 0.1
-    cam.position.set(route.x(s) + u, y + 1.415 + Math.sin(s * 1.82) * 0.004, this.origin - s)
-    cam.rotation.set(Math.atan(grade), -Math.atan(slope), tilt, 'YXZ')
+    const dx = Math.sin(heading), ds = Math.cos(heading)
+    const x = route.x(s) + u
+    const heightAt = (t: number) => route.height(s + t * ds, x + t * dx - route.x(s + t * ds))
+    const groundY = route.height(s, u),
+      y = this.fly ? route.y(this.fly.s) : groundY,
+      grade = clamp((heightAt(1.6) - heightAt(-1.6)) / 3.2, -0.65, 0.65)
+    this.vehicle.visible = !!this.fly
+    this.lamps.visible = uni.lightOn.value > 0
+    if (this.fly) {
+      this.vehicle.position.set(x, groundY + (Math.abs(u) > 5 ? 0.027 : -0.006), this.origin - s)
+      this.vehicle.rotation.set(Math.atan(grade), -heading, 0, 'YXZ')
+      this.vehicle.translateX(0.36).translateZ(0.28)
+    }
+    uni.vehicle.value.set(x, groundY + 1.415, this.origin - s)
+    cam.position.set(x, y + 1.415 + Math.sin(s * 1.82) * 0.004, this.origin - s)
+    cam.rotation.set(Math.atan(grade), -heading, tilt, 'YXZ')
     cam.translateX(eye.position.x).translateY(eye.position.y).translateZ(eye.position.z)
     cam.quaternion.multiply(eye.quaternion)
     if (this.fly) {
@@ -476,7 +532,7 @@ export class World {
     cam.updateMatrixWorld()
     dome.position.copy(cam.position)
     uni.head.value.copy(cam.position)
-    uni.ahead.value.set(slope, grade, -1).normalize()
+    uni.ahead.value.set(dx, grade, -ds).normalize()
     this.fog.color.setRGB(uni.mist.value.x, uni.mist.value.y, uni.mist.value.z, T.SRGBColorSpace)
     this.fog.density = uni.haze.value * 0.84
     this.scene.environmentIntensity = 0.22 * uni.daylight.value ** 2

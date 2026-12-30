@@ -1,4 +1,5 @@
 import './style.css'
+import { loadArchitecture } from './architecture'
 import { World } from './world'
 import { Drive, clockText, forecastStep, labels, newTrip, weatherNames } from './drive'
 import { Cabin } from './cabin'
@@ -103,7 +104,7 @@ const button = (id: string, label: string) => '<button id="' + id + '" class="ac
 const timeNames = Array.from({ length: 24 }, (_, i) => clockText(i))
 
 async function boot() {
-  const { trip, settings: cfg } = await restore()
+  const [{ trip, settings: cfg }] = await Promise.all([restore(), loadArchitecture()])
   const sound = new Sound()
   let car = new Drive(trip),
     world: World | undefined,
@@ -189,6 +190,7 @@ async function boot() {
         cab = new Cabin()
         world = new World($('world'), car.route, cfg.quality)
       }
+      car.blocked = (x, s) => world!.blocked(x, s)
       applyGraphics()
       if (first) cab!.reset(car.p.rain)
     } catch (error) {
@@ -288,7 +290,7 @@ async function boot() {
         check('cockpit', 'Show cockpit', cfg.cabin) +
         slider('fov', 'Field of view', 48, 88, cfg.fov, '°') +
         check('metrics', 'Diagnostics', cfg.debug) +
-        '<p>Drag to look around · X to center<br>W / S &nbsp; Accelerate / brake · A / D &nbsp; Steer<br>Space &nbsp; Hard brake · P &nbsp; Park / leave<br>C &nbsp; Auto drive · − / + &nbsp; Cruise speed<br>E &nbsp; Take a stop · F &nbsp; Freecam<br>V &nbsp; Wipers · H &nbsp; Headlights · G &nbsp; Fog<br>R &nbsp; Radio · N &nbsp; Next track<br>Tab &nbsp; Live settings · F3 &nbsp; Diagnostics</p><p>World seed &nbsp; ' +
+        '<p>Drag to look around · X to center<br>W / S &nbsp; Drive / brake · S at rest &nbsp; Reverse<br>A / D &nbsp; Steer · Backspace &nbsp; Recover<br>Space &nbsp; Hard brake · P &nbsp; Park / leave<br>C &nbsp; Auto drive · − / + &nbsp; Cruise speed<br>E &nbsp; Service / auto exit · F &nbsp; Freecam<br>V &nbsp; Wipers · H &nbsp; Headlights · G &nbsp; Fog<br>R &nbsp; Radio · N &nbsp; Next track<br>Tab &nbsp; Live settings · F3 &nbsp; Diagnostics</p><p>World seed &nbsp; ' +
         p.seed +
         '</p>'
       bindSlider('fov', '°', (v) => (cfg.fov = v))
@@ -442,7 +444,7 @@ async function boot() {
           : 'Parked by the water. Stay as long as you like.') +
       '</p>' +
       list.map((name, i) => '<button class="drink" id="pick' + i + '">' + name + '</button>').join('') +
-      '<button id="leave">Back to the road ' +
+      '<button id="leave">' + (car.p.auto ? 'Back to the road ' : 'Return to car ') +
       icon('arrow') +
       '</button>'
     list.forEach((v, i) =>
@@ -572,7 +574,7 @@ async function boot() {
     if (code === 'KeyF' && world) {
       releaseLook()
       car.keys.clear()
-      world.toggleFly()
+      world.toggleFly(car.heading)
       cab?.center()
       toast(
         world.fly
@@ -585,16 +587,22 @@ async function boot() {
       car.keys.add(code)
       return
     }
+    if (code === 'Backspace') {
+      e.preventDefault()
+      cab?.center()
+      toast('Back on the road   •   Manual drive')
+    }
     car.input(code)
     const p = car.p
     if (code === 'KeyE' && !car.service) {
-      if (car.turning) toast('Taking the next turn')
+      if (!p.auto) toast('Stop beside the service point, then press E')
+      else if (car.turning) toast('Taking the next turn')
       else toast('Use E when the approach prompt appears')
     }
     if (code === 'KeyC') toast(p.auto ? 'Auto drive   •   ' + p.cruise + ' mph' : 'Manual drive')
     if (code === 'KeyV') toast('Wipers   •   ' + (p.wipers ? 'Auto' : 'Off'))
     if (code === 'KeyH') toast('Headlights   •   ' + (p.lights ? 'On' : 'Off'))
-    if (code === 'KeyP') toast(p.parked ? 'Parking   •   P to resume' : 'Returning to the road')
+    if (code === 'KeyP') toast(p.parked ? 'Parking   •   P to resume' : p.auto ? 'Auto drive' : 'Manual drive')
   })
   addEventListener('keyup', (e) => car.keys.delete(e.code))
   addEventListener('blur', () => {
@@ -707,11 +715,16 @@ async function boot() {
       const f = car.next,
         delta = Math.round(f.d - p.s)
       const warning = car.closed && f.kind === 'ford' && delta < 265 && delta > 32
-      const hint = warning
-        ? 'High water   •   ' + (car.turning ? 'Following detour' : 'Bypass ahead')
-        : car.canTurn && f.kind !== 'ford'
-          ? 'E   ·   ' + labels[f.kind] + '   /   ' + delta + ' m'
-          : ''
+      const site = car.atService
+      let hint = ''
+      if (site && (!p.auto || p.parked))
+        hint = (Math.abs(p.v) < 0.6 ? 'E   ·   ' : 'Stop for   ·   ') + labels[site.kind]
+      else if (warning)
+        hint = 'High water   •   ' + (car.turning ? 'Following detour' : 'Bypass ahead')
+      else if (car.canTurn && f.kind !== 'ford')
+        hint = 'E   ·   ' + labels[f.kind] + '   /   ' + delta + ' m'
+      else if (!p.auto && !site && Math.abs(p.u) > 6 && Math.abs(p.v) < 0.2)
+        hint = 'Backspace   ·   Return to road'
       $('hint').hidden = !hint || mode !== 'game' || !!world.fly || !!screen
       if (hint && $('hint').textContent !== hint) $('hint').textContent = hint
       frames++

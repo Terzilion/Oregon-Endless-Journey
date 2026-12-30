@@ -1,12 +1,13 @@
 import * as T from 'three'
-import asset from './art/oregon.bin?url&inline'
+import oregon from './art/oregon.bin?url&inline'
+import forecourt from './art/forecourt.bin?url&inline'
 
 // Blender's Y-up export. Keep the compact normal/UV format on disk and expand
 // once at startup. Instances in adjacent chunks all share the same buffers.
-function readModels() {
+const models = new Map<string, T.BufferGeometry>()
+function readModels(asset: string) {
   const bytes = Uint8Array.from(atob(asset.slice(asset.indexOf(',') + 1)), (c) => c.charCodeAt(0))
   const view = new DataView(bytes.buffer)
-  const meshes = new Map<string, T.BufferGeometry>()
   const decoder = new TextDecoder()
   for (let at = 0; at < bytes.length;) {
     const name = decoder.decode(bytes.subarray(at, at + 16)).split('\0')[0]
@@ -37,12 +38,12 @@ function readModels() {
     geo.setAttribute('uv', new T.BufferAttribute(uv, 2))
     geo.name = name
     geo.userData.shared = true
-    meshes.set(name, geo)
+    models.set(name, geo)
     at += indices * 2
   }
-  return meshes
 }
-const models = readModels()
+readModels(oregon)
+readModels(forecourt)
 export function model(name: string) {
   const g = models.get(name)
   if (!g) throw new Error('Missing Blender mesh ' + name)

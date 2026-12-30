@@ -132,7 +132,8 @@ export class Instruments {
   }
   update(drive: Drive, sound: Sound) {
     const p = drive.p
-    const mph = Math.round(p.v * 2.23694)
+    const speed = Math.abs(p.v)
+    const mph = Math.round(speed * 2.23694)
     const stamp = [
       mph,
       Math.round(p.v * 4),
@@ -151,14 +152,14 @@ export class Instruments {
       g.scale(2, 2)
       g.translate(-360, -707)
       needle(g, 752, mph / 120)
-      needle(g, 480, 0.098 + p.v * 0.0118 + Math.sin(p.v * 0.96) * 0.029)
+      needle(g, 480, 0.098 + speed * 0.0118 + Math.sin(speed * 0.96) * 0.029)
       g.shadowColor = '#ff9817aa'
       g.shadowBlur = 4
       txt(g, 616, 796, String(mph), 32)
-      txt(g, 616, 816, p.parked ? 'P' : p.auto ? 'AUTO ' + p.cruise : 'D', 13, p.auto ? '#bbdcad' : '#ffce89')
+      txt(g, 616, 816, p.parked ? 'P' : p.auto ? 'AUTO ' + p.cruise : p.v < 0 ? 'R' : 'D', 13, p.auto ? '#bbdcad' : '#ffce89')
       txt(g, 638, 744, Math.round(p.fuel) + '%', 13)
       txt(g, 480, 861, (p.distance / 1609.344).toFixed(1) + ' MI', 11)
-      txt(g, 752, 861, Math.round(p.v * 3.6) + ' KM/H', 11)
+      txt(g, 752, 861, Math.round(speed * 3.6) + ' KM/H', 11)
       if (p.lights) {
         g.strokeStyle = '#a1f2c5'
         g.lineWidth = 2.3
